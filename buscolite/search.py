@@ -64,7 +64,15 @@ def pyhmmer_version():
 
 
 def miniprot_prefilter(
-    input, query, cutoffs, tmpdir=False, cpus=1, maxhits=3, maxintron=10000, buscodb="."
+    input,
+    query,
+    cutoffs,
+    tmpdir=False,
+    cpus=1,
+    maxhits=3,
+    maxintron=10000,
+    buscodb=".",
+    seq_records=None,
 ):
     """
     Prefilter alignments using miniprot for BUSCO analysis.
@@ -78,7 +86,7 @@ def miniprot_prefilter(
     cutoffs : dict
         Dictionary containing score cutoffs for each BUSCO model
     tmpdir : str or bool, optional
-        Path to temporary directory, or False to use system default
+        Path to temporary directory, or False (kept for API compatibility)
     cpus : int, optional
         Number of CPU threads to use (default: 1)
     maxhits : int, optional
@@ -87,19 +95,19 @@ def miniprot_prefilter(
         Maximum intron size (default: 10000)
     buscodb : str, optional
         Path to the BUSCO database directory (default: ".")
+    seq_records : dict, optional
+        Pre-loaded genome sequences dictionary to avoid re-reading input FASTA
 
     Returns
     -------
-    dict
-        Dictionary containing filtered alignment results
+    tuple
+        (complete_models, candidate_coords, njobs)
     """
-    # Continue with function implementation
-    # setup tmpdir
-    if not tmpdir:
-        tmpdir = os.path.join("/tmp", str(uuid.uuid4()))
-        os.makedirs(tmpdir)
-    # check fasta headers
-    headers = fasta2headers(input)
+    # check fasta headers (reuse pre-loaded seq_records if provided)
+    if seq_records is not None:
+        headers = set(seq_records.keys())
+    else:
+        headers = fasta2headers(input)
     # setup miniprot command
     cmd = [
         "miniprot",
@@ -179,7 +187,7 @@ def miniprot_prefilter(
     from .busco import classify_match_status
     from .utilities import overlap
 
-    SeqRecords = fasta2dict(input)
+    SeqRecords = seq_records if seq_records is not None else fasta2dict(input)
     annotation = validate_models(Genes, SeqRecords, table=1)
     g = {}
     for k, v in annotation.items():
@@ -517,11 +525,12 @@ def hmmer_search_single(hmmfile, seq):
         - hmm_len: Length of the aligned match on the HMM profile
         - qlen: Length of the HMM profile
     """
-    hmm = next(pyhmmer.plan7.HMMFile(hmmfile))
+    with pyhmmer.plan7.HMMFile(hmmfile) as hmm_file:
+        hmm = next(hmm_file)
     prot = pyhmmer.easel.TextSequence(sequence=seq)
     alphabet = pyhmmer.easel.Alphabet.amino()
     results = []
-    for top_hits in pyhmmer.hmmsearch([hmm], [prot.digitize(alphabet)]):
+    for top_hits in pyhmmer.hmmsearch([hmm], [prot.digitize(alphabet)], cpus=1):
         for hit in top_hits:
             if not hit.included or hit.best_domain is None:
                 continue
@@ -554,7 +563,7 @@ def hmmer_search_single(hmmfile, seq):
     return results
 
 
-def hmmer_search(hmmfile, sequences):
+def hmmer_search(hmmfile, sequences, cpus=1):
     """
     Search multiple protein sequences against an HMM profile using pyhmmer.
 
@@ -564,6 +573,8 @@ def hmmer_search(hmmfile, sequences):
         Path to the HMM profile file
     sequences : list
         List of digitized protein sequences to search
+    cpus : int, optional
+        Number of CPU threads for pyhmmer (default: 1)
 
     Returns
     -------
@@ -577,9 +588,10 @@ def hmmer_search(hmmfile, sequences):
         - hmm_len: Length of the aligned match on the HMM profile
         - qlen: Length of the HMM profile
     """
-    hmm = next(pyhmmer.plan7.HMMFile(hmmfile))
+    with pyhmmer.plan7.HMMFile(hmmfile) as hmm_file:
+        hmm = next(hmm_file)
     results = []
-    for top_hits in pyhmmer.hmmsearch([hmm], sequences):
+    for top_hits in pyhmmer.hmmsearch([hmm], sequences, cpus=cpus):
         for hit in top_hits:
             if not hit.included or hit.best_domain is None:
                 continue

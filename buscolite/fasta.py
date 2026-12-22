@@ -145,33 +145,11 @@ codon_table = {
 }
 
 
+_REV_COMP_TABLE = str.maketrans("ACGTRYMKWSBDHVNUX", "TGCAYRKMWSVHDBNAX")
+
+
 def RevComp(s):
-    rev_comp_lib = {
-        "A": "T",
-        "C": "G",
-        "G": "C",
-        "T": "A",
-        "U": "A",
-        "M": "K",
-        "R": "Y",
-        "W": "W",
-        "S": "S",
-        "Y": "R",
-        "K": "M",
-        "V": "B",
-        "H": "D",
-        "D": "H",
-        "B": "V",
-        "X": "X",
-        "N": "N",
-    }
-    cseq = ""
-    n = len(s)
-    s = s.upper()
-    for i in range(0, n):
-        c = s[n - i - 1]
-        cseq += rev_comp_lib[c]
-    return cseq
+    return s.upper().translate(_REV_COMP_TABLE)[::-1]
 
 
 def translate(dna, strand, phase, table=1):
@@ -199,35 +177,21 @@ def translate(dna, strand, phase, table=1):
 
     """
 
-    def _split(str, num):
-        return [str[start : start + num] for start in range(0, len(str), num)]
-
     if strand == "-" or strand == -1:
         seq = RevComp(dna)
     else:
-        seq = dna
-    seq = seq[phase:]
+        seq = dna.upper()
     # map seq to proteins
+    table_info = codon_table[table]
+    start_codons = table_info["start"]
+    trans_table = table_info["table"]
     protSeq = []
-    for c, i in enumerate(_split(seq, 3)):
-        if len(i) == 3:
-            iSeq = i.upper()
-            if c == 0:  # first codon
-                if iSeq in codon_table[table]["start"]:
-                    aa = "M"
-                    protSeq.append(aa)
-                else:
-                    if iSeq in codon_table[table]["table"]:
-                        aa = codon_table[table]["table"][iSeq]
-                        protSeq.append(aa)
-                    else:
-                        protSeq.append("X")
-            else:
-                if iSeq in codon_table[table]["table"]:
-                    aa = codon_table[table]["table"][iSeq]
-                    protSeq.append(aa)
-                else:
-                    protSeq.append("X")
+    for c, idx in enumerate(range(phase, len(seq) - 2, 3)):
+        codon = seq[idx : idx + 3]
+        if c == 0 and codon in start_codons:
+            protSeq.append("M")
+        else:
+            protSeq.append(trans_table.get(codon, "X"))
     return "".join(protSeq)
 
 

@@ -144,3 +144,33 @@ def test_merge_overlapping_hits_distant_and_strand():
     assert opp_strand[0]["coords"] == (100, 500)
     assert opp_strand[0]["score"] == 50
     assert opp_strand[0]["strand"] == "+"
+
+
+def test_miniprot_prefilter_reuses_seq_records_and_no_tmp_leak(tmp_path):
+    """miniprot_prefilter reuses provided seq_records without re-reading disk or leaking /tmp dirs."""
+    from buscolite.search import miniprot_prefilter
+
+    genome = tmp_path / "genome.fa"
+    query = tmp_path / "query.fa"
+    genome.write_text(">c1\nATGAAATAG\n")
+    query.write_text(">B1\nMK\n")
+
+    seq_records = {"c1": "ATGAAATAG"}
+    with (
+        patch("buscolite.search.fasta2headers") as mock_headers,
+        patch("buscolite.search.fasta2dict") as mock_dict,
+        patch("buscolite.search.execute", return_value=iter([])),
+        patch("os.makedirs") as mock_makedirs,
+    ):
+        g, final, njobs = miniprot_prefilter(
+            str(genome),
+            str(query),
+            {"B1": {"score": 10.0}},
+            buscodb=str(tmp_path),
+            seq_records=seq_records,
+        )
+
+    assert (g, final, njobs) == ({}, {}, 0)
+    mock_headers.assert_not_called()
+    mock_dict.assert_not_called()
+    mock_makedirs.assert_not_called()

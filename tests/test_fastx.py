@@ -32,6 +32,9 @@ def test_revcomp():
     # Test with empty string
     assert RevComp("") == ""
 
+    # Test passthrough of gap/unknown chars without KeyError
+    assert RevComp("AT-GC*N") == "N*GC-AT"
+
 
 def test_translate():
     """Test the translate function."""

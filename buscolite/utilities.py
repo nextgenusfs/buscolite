@@ -92,16 +92,16 @@ def summary_writer(result, missing, cmd, cfg, handle, mode="genome"):
 
 def overlap(start1, end1, start2, end2):
     """how much does the range (start1, end1) overlap with (start2, end2)"""
-    return max(max((end2 - start1), 0) - max((end2 - end1), 0) - max((start2 - start1), 0), 0)
+    return max(0, min(end1, end2) - max(start1, start2))
 
 
 def any_overlap(query, lcoords):
-    # if any list of coords overlaps with query
-    v = False
+    """Return True if query overlaps any interval in lcoords."""
+    q0, q1 = query[0], query[1]
     for x in lcoords:
-        if overlap(query[0], query[1], x[0], x[1]) > 0:
-            v = True
-    return v
+        if overlap(q0, q1, x[0], x[1]) > 0:
+            return True
+    return False
 
 
 def filter_low_scoring_matches(busco_results, threshold=0.85):
@@ -244,12 +244,16 @@ def runprocess(cmd, stdout=False, stderr=False, cwd=".", debug=False):
 
 
 def execute(cmd):
-    DEVNULL = open(os.devnull, "w")
-    popen = subprocess.Popen(cmd, stdout=subprocess.PIPE, universal_newlines=True, stderr=DEVNULL)
-    for stdout_line in iter(popen.stdout.readline, ""):
-        yield stdout_line
-    popen.stdout.close()
-    return_code = popen.wait()
+    popen = subprocess.Popen(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True
+    )
+    try:
+        for stdout_line in iter(popen.stdout.readline, ""):
+            yield stdout_line
+    finally:
+        if popen.stdout is not None:
+            popen.stdout.close()
+        return_code = popen.wait()
     if return_code:
         raise subprocess.CalledProcessError(return_code, cmd)
 

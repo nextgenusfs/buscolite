@@ -148,3 +148,15 @@ def test_summary_writer_non_mutating_and_proteins_columns():
     ids = [ln.split("\t")[0] for ln in data_lines]
     # BUSCO_1 keeps its underscore; duplicated BUSCO_2_1 strips _1 -> BUSCO_2
     assert ids == ["BUSCO_1", "BUSCO_2", "BUSCO_2", "BUSCO_3"]
+
+
+def test_execute_no_resource_warning():
+    """execute() closes all pipes cleanly without ResourceWarning."""
+    import warnings
+
+    from buscolite.utilities import execute
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", ResourceWarning)
+        lines = list(execute(["sh", "-c", "echo ok"]))
+    assert lines == ["ok\n"]

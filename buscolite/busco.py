@@ -11,14 +11,14 @@ from natsort import natsorted
 
 from .__init__ import __version__
 from .augustus import augustus_functional, augustus_version, proteinprofile
-from .fastx import dict2stats, fasta2dict, fasta2lengths, getSeqRegions, softwrap, translate
+from .fastx import dict2stats, fasta2dict, getSeqRegions, softwrap, translate
 from .log import startLogging
 from .search import (
-    hmmer_search,
     hmmer_search_single,
     miniprot_prefilter,
     miniprot_version,
     pyhmmer_version,
+    sum_hmm_len,
 )
 from .utilities import any_overlap, filter_low_scoring_matches, remove_duplicate_gene_matches
 
@@ -471,8 +471,8 @@ def runbusco(
         ancestral = os.path.join(lineage, "ancestral")
         if verbosity >= 1:
             logger.info("Prefiltering predictions using miniprot of ancestral sequences")
-        complete_ancestral, coords_ancestral, njobs_ancestral = miniprot_prefilter(
-            input, ancestral, CutOffs, cpus=cpus, buscodb=lineage
+        complete_ancestral, coords_ancestral, _ = miniprot_prefilter(
+            input, ancestral, CutOffs, cpus=cpus, buscodb=lineage, seq_records=seq_records
         )
 
         # Tag ancestral coords with priority=1 (highest)
@@ -485,48 +485,56 @@ def runbusco(
         ancestral_variants = os.path.join(lineage, "ancestral_variants")
         complete_variants = {}
         coords_variants = {}
-        njobs_variants = 0
 
         if os.path.isfile(ancestral_variants):
             # Only search for BUSCOs not already complete from ancestral
-            missing = [b for b in CutOffs.keys() if b not in complete_ancestral]
+            missing = {b for b in CutOffs.keys() if b not in complete_ancestral}
 
             if len(missing) > 0:
                 # Create filtered variants file with only missing BUSCOs
                 filt_variants = tempfile.NamedTemporaryFile(mode="w", suffix=".fasta", delete=False)
-                avariants = fasta2dict(ancestral_variants, full_header=True)
-                seen = set()
-                for title, seq in avariants.items():
-                    # Parse the BUSCO ID from the variant header
-                    try:
-                        busco_id, variant_num = title.split(" ")
-                    except ValueError:
-                        if "_" in title:
-                            busco_id, variant_num = title.rsplit("_", 1)
-                        else:
-                            busco_id = title
-                            variant_num = "0"
-                    if busco_id in missing:
-                        seen.add(busco_id)
-                        # Write with normalized header
-                        filt_variants.write(
-                            ">{} {}\n{}\n".format(busco_id, variant_num, softwrap(seq))
-                        )
-                filt_variants.close()
+                try:
+                    avariants = fasta2dict(ancestral_variants, full_header=True)
+                    seen = set()
+                    for title, seq in avariants.items():
+                        # Parse the BUSCO ID from the variant header
+                        try:
+                            busco_id, variant_num = title.split(" ")
+                        except ValueError:
+                            if "_" in title:
+                                busco_id, variant_num = title.rsplit("_", 1)
+                            else:
+                                busco_id = title
+                                variant_num = "0"
+                        if busco_id in missing:
+                            seen.add(busco_id)
+                            # Write with normalized header
+                            filt_variants.write(
+                                ">{} {}\n{}\n".format(busco_id, variant_num, softwrap(seq))
+                            )
+                    filt_variants.close()
 
-                if verbosity >= 2:
-                    logger.info(
-                        "Trying ancestral variants for {} BUSCOs not complete from ancestral".format(
-                            len(seen)
+                    if verbosity >= 2:
+                        logger.info(
+                            "Trying ancestral variants for {} BUSCOs not complete from ancestral".format(
+                                len(seen)
+                            )
                         )
+
+                    complete_variants, coords_variants, _ = miniprot_prefilter(
+                        input,
+                        filt_variants.name,
+                        CutOffs,
+                        cpus=cpus,
+                        buscodb=lineage,
+                        seq_records=seq_records,
                     )
-
-                complete_variants, coords_variants, njobs_variants = miniprot_prefilter(
-                    input, filt_variants.name, CutOffs, cpus=cpus, buscodb=lineage
-                )
-
-                # Clean up temp file
-                os.unlink(filt_variants.name)
+                finally:
+                    filt_variants.close()
+                    try:
+                        os.unlink(filt_variants.name)
+                    except OSError:
+                        pass
 
                 # Tag variant coords with priority=2 (lower than ancestral)
                 for busco_id in coords_variants:
@@ -542,18 +550,22 @@ def runbusco(
             else:
                 complete[busco_id].extend(models)
 
-        # Combine coords, merging and sorting by priority
+        # Combine coords, deduplicating variant loci that overlap ancestral loci,
+        # and sorting by (priority, -score) so highest-scoring hits run first per tier
         coords = {}
         for busco_id in set(list(coords_ancestral.keys()) + list(coords_variants.keys())):
-            coords[busco_id] = []
-            if busco_id in coords_ancestral:
-                coords[busco_id].extend(coords_ancestral[busco_id])
-            if busco_id in coords_variants:
-                coords[busco_id].extend(coords_variants[busco_id])
-            # Sort by priority (1=ancestral first, 2=variants second)
-            coords[busco_id].sort(key=lambda x: x["priority"])
+            anc_regions = list(coords_ancestral.get(busco_id, []))
+            merged_regions = list(anc_regions)
+            for region in coords_variants.get(busco_id, []):
+                same_contig_anc = [
+                    a["coords"] for a in anc_regions if a["contig"] == region["contig"]
+                ]
+                if not any_overlap(region["coords"], same_contig_anc):
+                    merged_regions.append(region)
+            merged_regions.sort(key=lambda x: (x["priority"], -x["score"]))
+            coords[busco_id] = merged_regions
 
-        njobs = njobs_ancestral + njobs_variants
+        njobs = sum(len(v) for v in coords.values())
 
         if verbosity >= 1:
             logger.info(
@@ -762,40 +774,65 @@ def runbusco(
             logger.info("BUSCOlite v{}; pyhmmer v{}".format(__version__, pyhmmer.__version__))
         if verbosity >= 1:
             logger.info("{} lineage contains {} BUSCO models".format(Config["name"], len(CutOffs)))
-        # load proteome into easel digitized sequence to pass to pyhmmer
-        falengths = fasta2lengths(input)
+        # load proteome into easel digitized sequence block once (also derives lengths)
         alphabet = pyhmmer.easel.Alphabet.amino()
-        sequences = []
         with pyhmmer.easel.SequenceFile(input, digital=True, alphabet=alphabet) as seq_file:
             sequences = list(seq_file)
+        falengths = {seq.name: len(seq) for seq in sequences}
+        seq_block = pyhmmer.easel.DigitalSequenceBlock(alphabet, sequences)
         if verbosity >= 1:
             logger.info("Loaded {} protein sequences from {}".format(len(sequences), input))
-        # now we can loop over the hmms in the lineage and run hmmer on each
-        results = []
-        with concurrent.futures.ThreadPoolExecutor(max_workers=cpus + 2) as executor:
-            for f in os.listdir(os.path.join(lineage, "hmms")):
-                if f.endswith(".hmm"):
-                    stem = f[:-4]
-                    hmmfile = os.path.join(lineage, "hmms", f)
-                    results.append((stem, executor.submit(hmmer_search, hmmfile, sequences)))
-        # process mt results
-        # danger with odb12, the hmm name does not match the file name in scores_cutoffs.... #dumb
+        # Load all HMMs and execute a single batched pyhmmer search to avoid thread oversubscription
+        hmm_dir = os.path.join(lineage, "hmms")
+        stems = []
+        hmms = []
+        for f in sorted(os.listdir(hmm_dir)):
+            if f.endswith(".hmm"):
+                hmmfile = os.path.join(hmm_dir, f)
+                with pyhmmer.plan7.HMMFile(hmmfile) as hmm_file:
+                    hmm = next(hmm_file)
+                stems.append(f[:-4])
+                hmms.append(hmm)
+        # process batched results (pyhmmer yields TopHits in query order)
+        # danger with odb12, the hmm name does not match the file name in scores_cutoffs
         b_results = {}
-        for stem, r in results:
-            hits = r.result()
-            if isinstance(hits, list):
-                for x in hits:
-                    if stem in CutOffs:
-                        modelName = stem
-                    elif x["name"] in CutOffs:
-                        modelName = x["name"]
-                    else:
-                        continue
-                    if x["bitscore"] > CutOffs[modelName]["score"]:
-                        if modelName not in b_results:
-                            b_results[modelName] = [x]
-                        else:
-                            b_results[modelName].append(x)
+        for stem, hmm, top_hits in zip(stems, hmms, pyhmmer.hmmsearch(hmms, seq_block, cpus=cpus)):
+            for hit in top_hits:
+                if not hit.included or hit.best_domain is None:
+                    continue
+                cog = hit.best_domain.alignment.hmm_name
+                if stem in CutOffs:
+                    modelName = stem
+                elif cog in CutOffs:
+                    modelName = cog
+                else:
+                    continue
+                if hit.score <= CutOffs[modelName]["score"]:
+                    continue
+                domains = []
+                included_domains = list(hit.domains.included)
+                dom_iter = included_domains if included_domains else hit.domains
+                for h in dom_iter:
+                    domains.append(
+                        {
+                            "hmm_from": h.alignment.hmm_from,
+                            "hmm_to": h.alignment.hmm_to,
+                            "env_from": h.env_from,
+                            "env_to": h.env_to,
+                            "score": h.score,
+                        }
+                    )
+                hmm_len = sum_hmm_len([(d["hmm_from"], d["hmm_to"]) for d in domains])
+                hit_dict = {
+                    "name": cog,
+                    "hit": hit.name,
+                    "bitscore": hit.score,
+                    "evalue": hit.evalue,
+                    "domains": domains,
+                    "hmm_len": hmm_len,
+                    "qlen": hmm.M,
+                }
+                b_results.setdefault(modelName, []).append(hit_dict)
 
         # Apply BUSCO v6-style filtering
         # Step 1: Classify matches into complete, very_large, fragmented
