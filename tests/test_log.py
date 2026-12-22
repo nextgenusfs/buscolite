@@ -64,3 +64,15 @@ def test_startlogging_with_file():
         # Clean up the temporary file
         if os.path.exists(log_path):
             os.remove(log_path)
+
+
+def test_startlogging_closes_old_handlers_and_no_propagate(tmp_path):
+    """Repeated startLogging calls close prior FileHandlers and disable propagation."""
+    log_path = str(tmp_path / "a.log")
+    logger = startLogging(logfile=log_path)
+    assert logger.propagate is False
+    fh = [h for h in logger.handlers if isinstance(h, logging.FileHandler)][0]
+    assert fh.stream is not None and not fh.stream.closed
+
+    startLogging()
+    assert fh.stream is None or fh.stream.closed

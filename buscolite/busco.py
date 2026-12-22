@@ -40,7 +40,10 @@ def load_config(lineage):
     config = {}
     with open(os.path.join(lineage, "dataset.cfg"), "r") as infile:
         for line in infile:
-            key, value = line.rstrip().split("=")
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#") or "=" not in stripped:
+                continue
+            key, value = stripped.split("=", 1)
             config[key] = value
     return config
 
@@ -63,7 +66,10 @@ def load_cutoffs(lineage):
     cutoffs = {}
     with open(os.path.join(lineage, "scores_cutoff"), "r") as infile:
         for line in infile:
-            busco, score = line.rstrip().split("\t")
+            stripped = line.rstrip()
+            if not stripped:
+                continue
+            busco, score = stripped.split("\t")
             if busco not in cutoffs:
                 cutoffs[busco] = {"score": float(score)}
             else:
@@ -73,7 +79,10 @@ def load_cutoffs(lineage):
     if os.path.isfile(length_cutoffs):
         with open(length_cutoffs, "r") as infile:
             for line in infile:
-                parts = line.rstrip().split("\t")
+                stripped = line.rstrip()
+                if not stripped:
+                    continue
+                parts = stripped.split("\t")
                 if len(parts) == 4:
                     busco, _, sigma, length = parts
                     if float(sigma) == 0.0:
@@ -334,7 +343,7 @@ def process_busco_jobs(busco_id, job_list, seq_records, cutoffs, species, logger
     jobs_submitted = 0
     jobs_skipped = 0
 
-    for job in job_list:
+    for idx, job in enumerate(job_list):
         jobs_submitted += 1
         try:
             result = predict_and_validate(
@@ -381,7 +390,7 @@ def process_busco_jobs(busco_id, job_list, seq_records, cutoffs, species, logger
             results.append(res)
 
             if res.get("status") == "complete":
-                remaining_jobs = len(job_list) - (job_list.index(job) + 1)
+                remaining_jobs = len(job_list) - (idx + 1)
                 jobs_skipped = remaining_jobs
                 break
 
@@ -430,6 +439,9 @@ def runbusco(
     # parse the configs and cutoffs
     Config = load_config(lineage)
     CutOffs = load_cutoffs(lineage)
+
+    if mode not in ("genome", "proteins"):
+        raise ValueError("Invalid mode {!r}; expected 'genome' or 'proteins'".format(mode))
 
     if mode == "genome":
         # check augustus functionality

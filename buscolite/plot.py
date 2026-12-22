@@ -259,7 +259,7 @@ class BuscoPlot:
         label_y = bar_y + bar_height / 2 + 5
 
         # Helper function to add label if percentage is significant
-        def add_label(pct, count, x_pos, width):
+        def add_label(pct, count, x_pos, width, text_color="white"):
             if pct > 5:  # Only show label if segment is wide enough
                 label_x = x_pos + width / 2
                 label = ET.SubElement(
@@ -272,7 +272,7 @@ class BuscoPlot:
                         "font-family": "Arial, sans-serif",
                         "font-size": "12",
                         "font-weight": "bold",
-                        "fill": "white",
+                        "fill": text_color,
                     },
                 )
                 label.text = f"{pct:.1f}%"
@@ -289,17 +289,18 @@ class BuscoPlot:
 
         if fragmented_pct > 0:
             width = (fragmented_pct / 100) * self.plot_width
-            add_label(fragmented_pct, fragmented, x_offset, width)
+            add_label(fragmented_pct, fragmented, x_offset, width, text_color="#333")
             x_offset += width
 
         if missing_pct > 0:
             width = (missing_pct / 100) * self.plot_width
             add_label(missing_pct, missing, x_offset, width)
 
-        # Add legend
+        # Add legend in a 2x2 grid so all labels fit cleanly within [margin.left, width - margin.right]
         legend_y = bar_y + bar_height + 40
         legend_x = self.margin["left"]
-        legend_spacing = 180
+        legend_col_spacing = self.plot_width / 2
+        legend_row_spacing = 22
 
         categories = [
             (
@@ -319,7 +320,10 @@ class BuscoPlot:
         ]
 
         for i, (label, color, count, pct) in enumerate(categories):
-            x = legend_x + (i * legend_spacing)
+            col = i % 2
+            row = i // 2
+            x = legend_x + (col * legend_col_spacing)
+            y = legend_y + (row * legend_row_spacing)
 
             # Color box
             ET.SubElement(
@@ -327,7 +331,7 @@ class BuscoPlot:
                 "rect",
                 {
                     "x": str(x),
-                    "y": str(legend_y),
+                    "y": str(y),
                     "width": "15",
                     "height": "15",
                     "fill": color,
@@ -340,7 +344,7 @@ class BuscoPlot:
                 "text",
                 {
                     "x": str(x + 20),
-                    "y": str(legend_y + 12),
+                    "y": str(y + 12),
                     "font-family": "Arial, sans-serif",
                     "font-size": "11",
                     "fill": "#333",
@@ -349,7 +353,7 @@ class BuscoPlot:
             text.text = f"{label}: {count} ({pct:.1f}%)"
 
         # Add summary line
-        summary_y = legend_y + 30
+        summary_y = legend_y + (2 * legend_row_spacing) + 12
         complete_pct = complete_single_pct + complete_dup_pct
         summary_text = f"C:{complete_pct:.1f}%[S:{complete_single_pct:.1f}%,D:{complete_dup_pct:.1f}%],F:{fragmented_pct:.1f}%,M:{missing_pct:.1f}%,n:{total}"
 
@@ -422,8 +426,6 @@ def generate_multi_plot(datasets, output_file):
     ]
     generate_multi_plot(datasets, 'comparison.svg')
     """
-    import xml.etree.ElementTree as ET
-
     if not datasets or len(datasets) == 0:
         raise ValueError("At least one dataset is required")
 
@@ -648,7 +650,7 @@ def generate_multi_plot(datasets, output_file):
                         "font-family": "Arial, sans-serif",
                         "font-size": "10",
                         "font-weight": "bold",
-                        "fill": "white",
+                        "fill": "#333",
                     },
                 )
                 text_elem.text = f"{fragmented_pct:.1f}%"

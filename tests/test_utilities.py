@@ -160,3 +160,23 @@ def test_execute_no_resource_warning():
         warnings.simplefilter("error", ResourceWarning)
         lines = list(execute(["sh", "-c", "echo ok"]))
     assert lines == ["ok\n"]
+
+
+def test_zopen_compressed_formats_and_spaces(tmp_path):
+    """zopen reads .gz, .bz2, and .xz text streams cleanly including filenames with spaces."""
+    import bz2
+    import gzip
+    import lzma
+
+    from buscolite.utilities import NORMAL, PARALLEL, zopen
+
+    payload = ">seq1\nACGTACGT\n"
+    for ext, opener in [(".gz", gzip.open), (".bz2", bz2.open), (".xz", lzma.open)]:
+        fpath = tmp_path / f"file with spaces{ext}"
+        with opener(fpath, "wt") as fh:
+            fh.write(payload)
+        for mode in (NORMAL, PARALLEL):
+            with zopen(str(fpath), "r", external=mode) as fh:
+                content = fh.read()
+            assert content == payload
+            assert isinstance(content, str)

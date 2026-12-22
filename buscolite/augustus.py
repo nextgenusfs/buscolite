@@ -7,19 +7,16 @@ from .utilities import execute_timeout
 
 
 def augustus_version():
-    p1 = subprocess.Popen(
-        ["augustus", "--version"],
-        stderr=subprocess.STDOUT,
-        stdout=subprocess.PIPE,
-        universal_newlines=True,
-    ).communicate()
-    stdout, stderr = p1
-    if isinstance(stdout, str):
-        try:
-            stdout = stdout.decode("ascii", "ignore").encode("ascii")
-        except AttributeError:
-            pass
-    version = stdout.split(" is ")[0]
+    try:
+        stdout, _ = subprocess.Popen(
+            ["augustus", "--version"],
+            stderr=subprocess.STDOUT,
+            stdout=subprocess.PIPE,
+            universal_newlines=True,
+        ).communicate()
+    except FileNotFoundError:
+        return "not found"
+    version = (stdout or "").split(" is ")[0]
     if "(" in version:
         version = version.split("(")[-1]
     if ")" in version:
@@ -102,15 +99,25 @@ def augustus_functional():
     return False
 
 
+def _parse_gff_attrs(attr_str):
+    attrs = {}
+    for field in attr_str.split(";"):
+        if "=" in field:
+            key, val = field.split("=", 1)
+            attrs[key.strip()] = val.strip()
+    return attrs
+
+
 def proteinprofile(
     fasta,
     prfl,
     species="anidulans",
-    start=False,
-    end=False,
+    start=0,
+    end=0,
     strand="both",
     configpath=False,
 ):
+    offset = int(start) if start else 0
     if not configpath:
         try:
             configpath = os.environ["AUGUSTUS_CONFIG_PATH"]
@@ -130,22 +137,76 @@ def proteinprofile(
     if configpath:
         cmd.append("--AUGUSTUS_CONFIG_PATH={}".format(configpath))
     cmd.append(fasta)
-    preds = {}
-    ID = None
+    genes = {}
+    transcripts = {}
+    tx_to_gene = {}
     for line in execute_timeout(cmd):
         if "\tAUGUSTUS\tgene\t" in line:
             cols = line.rstrip().split("\t")
-            ID = cols[8].replace("ID=", "")
-            preds[ID] = {
+            attrs = _parse_gff_attrs(cols[8])
+            gene_id = attrs.get("ID")
+            if not gene_id:
+                continue
+            genes[gene_id] = {
                 "contig": cols[0],
                 "strand": cols[6],
-                "location": (int(cols[3]) + start, int(cols[4]) + start),
+                "location": (int(cols[3]) + offset, int(cols[4]) + offset),
                 "coords": [],
                 "phase": [],
             }
+        elif "\tAUGUSTUS\ttranscript\t" in line:
+            cols = line.rstrip().split("\t")
+            attrs = _parse_gff_attrs(cols[8])
+            tx_id = attrs.get("ID")
+            parent_id = attrs.get("Parent")
+            if tx_id and parent_id:
+                tx_to_gene[tx_id] = parent_id
+                transcripts[tx_id] = {
+                    "contig": cols[0],
+                    "strand": cols[6],
+                    "location": (int(cols[3]) + offset, int(cols[4]) + offset),
+                    "coords": [],
+                    "phase": [],
+                }
         elif "\tAUGUSTUS\tCDS\t" in line:
             cols = line.rstrip().split("\t")
-            ID = cols[8].split("Parent=")[-1].split(".")[0]
-            preds[ID]["coords"].append((int(cols[3]) + start, int(cols[4]) + start))
-            preds[ID]["phase"].append(int(cols[7]))
-    return preds
+            attrs = _parse_gff_attrs(cols[8])
+            parent_id = attrs.get("Parent")
+            if not parent_id:
+                continue
+            if parent_id not in transcripts:
+                gene_id = tx_to_gene.get(parent_id, parent_id.split(".")[0])
+                if gene_id in genes:
+                    base = genes[gene_id]
+                    transcripts[parent_id] = {
+                        "contig": base["contig"],
+                        "strand": base["strand"],
+                        "location": base["location"],
+                        "coords": [],
+                        "phase": [],
+                    }
+                    tx_to_gene[parent_id] = gene_id
+                else:
+                    continue
+            transcripts[parent_id]["coords"].append((int(cols[3]) + offset, int(cols[4]) + offset))
+            transcripts[parent_id]["phase"].append(int(cols[7]))
+    if transcripts:
+        # Collapse single-isoform genes back to their gene ID for compatibility,
+        # while keeping multi-isoform transcripts isolated under transcript IDs
+        isoforms_by_gene = {}
+        for tx_id in transcripts:
+            gene_id = tx_to_gene.get(tx_id, tx_id)
+            isoforms_by_gene.setdefault(gene_id, []).append(tx_id)
+        preds = {}
+        for gene_id, tx_ids in isoforms_by_gene.items():
+            if len(tx_ids) == 1:
+                tx = transcripts[tx_ids[0]]
+                if tx["coords"]:
+                    preds[gene_id] = tx
+            else:
+                for tx_id in tx_ids:
+                    tx = transcripts[tx_id]
+                    if tx["coords"]:
+                        preds[tx_id] = tx
+        return preds
+    return genes

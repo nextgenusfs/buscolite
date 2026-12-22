@@ -1,5 +1,6 @@
 import errno
 import os
+import shlex
 
 # import signal  # Used in open_pipe function
 import subprocess
@@ -315,28 +316,58 @@ def which2(program):
     return None
 
 
+class _PipeStream:
+    """Wrap a subprocess pipe stream so closing it reaps the child process."""
+
+    def __init__(self, proc, stream):
+        self._proc = proc
+        self._stream = stream
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+    def __iter__(self):
+        return iter(self._stream)
+
+    def __next__(self):
+        return next(self._stream)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        self.close()
+        return False
+
+    def close(self):
+        if self._stream is not None and not self._stream.closed:
+            self._stream.close()
+        if self._proc is not None and self._proc.poll() is None:
+            self._proc.wait()
+
+
 def open_pipe(command, mode="r", buff=1024 * 1024):
     import signal  # Import signal locally where it's used
 
-    # import subprocess  # Already imported at the module level
-
     if "r" in mode:
-        return subprocess.Popen(
+        proc = subprocess.Popen(
             command,
             shell=True,
             bufsize=buff,
             stdout=subprocess.PIPE,
             universal_newlines=True,
             preexec_fn=lambda: signal.signal(signal.SIGPIPE, signal.SIG_DFL),
-        ).stdout
+        )
+        return _PipeStream(proc, proc.stdout)
     elif "w" in mode:
-        return subprocess.Popen(
+        proc = subprocess.Popen(
             command,
             shell=True,
             bufsize=buff,
             universal_newlines=True,
             stdin=subprocess.PIPE,
-        ).stdin
+        )
+        return _PipeStream(proc, proc.stdin)
     return None
 
 
@@ -352,21 +383,23 @@ def open_bz2(filename, mode="r", buff=1024 * 1024, external=PARALLEL):
     if external is None or external == NORMAL:
         import bz2
 
-        return bz2.BZ2File(filename, mode, buff)
-    elif external == PROCESS:
+        text_mode = "rt" if "r" in mode else "wt"
+        return bz2.open(filename, text_mode)
+    quoted = shlex.quote(filename)
+    if external == PROCESS:
         if not WHICH_BZIP2:
             return open_bz2(filename, mode, buff, NORMAL)
         if "r" in mode:
-            return open_pipe("bzip2 -dc " + filename, mode, buff)
+            return open_pipe("bzip2 -dc " + quoted, mode, buff)
         elif "w" in mode:
-            return open_pipe("bzip2 >" + filename, mode, buff)
+            return open_pipe("bzip2 > " + quoted, mode, buff)
     elif external == PARALLEL:
         if not WHICH_PBZIP2:
             return open_bz2(filename, mode, buff, PROCESS)
         if "r" in mode:
-            return open_pipe("pbzip2 -dc " + filename, mode, buff)
+            return open_pipe("pbzip2 -dc " + quoted, mode, buff)
         elif "w" in mode:
-            return open_pipe("pbzip2 >" + filename, mode, buff)
+            return open_pipe("pbzip2 > " + quoted, mode, buff)
     return None
 
 
@@ -378,35 +411,40 @@ def open_gz(filename, mode="r", buff=1024 * 1024, external=PARALLEL):
     if external is None or external == NORMAL:
         import gzip
 
-        return gzip.GzipFile(filename, mode, buff)
-    elif external == PROCESS:
+        text_mode = "rt" if "r" in mode else "wt"
+        return gzip.open(filename, text_mode)
+    quoted = shlex.quote(filename)
+    if external == PROCESS:
         if not WHICH_GZIP:
             return open_gz(filename, mode, buff, NORMAL)
         if "r" in mode:
-            return open_pipe("gzip -dc " + filename, mode, buff)
+            return open_pipe("gzip -dc " + quoted, mode, buff)
         elif "w" in mode:
-            return open_pipe("gzip >" + filename, mode, buff)
+            return open_pipe("gzip > " + quoted, mode, buff)
     elif external == PARALLEL:
         if not WHICH_PIGZ:
             return open_gz(filename, mode, buff, PROCESS)
         if "r" in mode:
-            return open_pipe("pigz -dc " + filename, mode, buff)
+            return open_pipe("pigz -dc " + quoted, mode, buff)
         elif "w" in mode:
-            return open_pipe("pigz >" + filename, mode, buff)
+            return open_pipe("pigz > " + quoted, mode, buff)
     return None
 
 
 WHICH_XZ = which2("xz")
 
 
-def open_xz(
-    filename, mode="r", buff=1024 * 1024, external=PARALLEL
-):  # external is kept for API compatibility
-    if WHICH_XZ:
-        if "r" in mode:
-            return open_pipe("xz -dc " + filename, mode, buff)
-        elif "w" in mode:
-            return open_pipe("xz >" + filename, mode, buff)
+def open_xz(filename, mode="r", buff=1024 * 1024, external=PARALLEL):
+    if external is None or external == NORMAL or not WHICH_XZ:
+        import lzma
+
+        text_mode = "rt" if "r" in mode else "wt"
+        return lzma.open(filename, text_mode)
+    quoted = shlex.quote(filename)
+    if "r" in mode:
+        return open_pipe("xz -dc " + quoted, mode, buff)
+    elif "w" in mode:
+        return open_pipe("xz > " + quoted, mode, buff)
     return None
 
 

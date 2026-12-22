@@ -1,7 +1,5 @@
 import argparse
-import os
 import shutil
-import sys
 import textwrap as _textwrap
 
 # from .__init__ import __version__  # Unused import
@@ -20,17 +18,8 @@ _UNRECOGNIZED_ARGS_ATTR = "_unrecognized_args"
 
 class MyParser(argparse.ArgumentParser):
     """
-    This subclass of ArgumentParser changes the error messages, such that if a command is run with
-    no other arguments, it will display the help text. If there is a different error, it will give
-    the normal response (usage and error).
+    Custom ArgumentParser subclass.
     """
-
-    def error(self, message):
-        if len(sys.argv) == 2:  # if a command was given but nothing else
-            self.print_help(file=sys.stderr)
-            sys.exit(2)
-        else:
-            super().error(message)
 
 
 class MyHelpFormatter(argparse.HelpFormatter):
@@ -42,9 +31,8 @@ class MyHelpFormatter(argparse.HelpFormatter):
 
     def __init__(self, prog):
         terminal_width = shutil.get_terminal_size().columns
-        os.environ["COLUMNS"] = str(terminal_width)
         max_help_position = min(max(24, terminal_width // 3), 40)
-        super().__init__(prog, max_help_position=max_help_position)
+        super().__init__(prog, width=terminal_width, max_help_position=max_help_position)
 
     def _get_help_string(self, action):
         """

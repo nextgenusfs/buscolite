@@ -158,3 +158,30 @@ def test_svg_colors():
     assert BuscoPlot.COLORS["complete_duplicated"] == "#3492C7"
     assert BuscoPlot.COLORS["fragmented"] == "#F0E442"
     assert BuscoPlot.COLORS["missing"] == "#F04442"
+
+
+def test_svg_legend_bounds_and_fragmented_contrast(tmp_path):
+    """All legend/summary elements fit inside SVG dimensions and yellow bars use dark text."""
+    stats = {"total": 100, "single-copy": 50, "duplicated": 10, "fragmented": 20, "missing": 20}
+    config = {"name": "test_lineage"}
+    out = str(tmp_path / "plot.svg")
+    plotter = BuscoPlot(width=800, height=400)
+    plotter.create_svg(stats, config, out)
+
+    root = ET.parse(out).getroot()
+    ns = "{http://www.w3.org/2000/svg}"
+    for rect in root.findall(f".//{ns}rect"):
+        x = float(rect.attrib.get("x", 0))
+        y = float(rect.attrib.get("y", 0))
+        w = float(rect.attrib.get("width", 0))
+        h = float(rect.attrib.get("height", 0))
+        assert 0 <= x and x + w <= 800
+        assert 0 <= y and y + h <= 400
+    for text in root.findall(f".//{ns}text"):
+        x = float(text.attrib["x"])
+        y = float(text.attrib["y"])
+        assert 0 <= x <= 700
+        assert 0 <= y <= 400
+    frag_labels = [t for t in root.findall(f".//{ns}text") if t.text == "20.0%"]
+    assert frag_labels[0].attrib["fill"] == "#333"
+    assert frag_labels[1].attrib["fill"] == "white"

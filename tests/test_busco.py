@@ -497,3 +497,65 @@ def test_proteins_mode_end_to_end_real_pyhmmer(tmp_path):
     assert stats["single-copy"] + stats["duplicated"] == 2
     assert stats["missing"] == 1
     assert stats["total"] == 3
+
+
+def test_augustus_version_missing_and_proteinprofile_isoforms():
+    """augustus_version handles FileNotFoundError; proteinprofile isolates multi-isoform CDS lists."""
+    from buscolite.augustus import augustus_version, proteinprofile
+
+    with patch("subprocess.Popen", side_effect=FileNotFoundError):
+        assert augustus_version() == "not found"
+
+    gff_lines = [
+        "c1\tAUGUSTUS\tgene\t10\t200\t1\t+\t.\tID=g1;Name=gene1\n",
+        "c1\tAUGUSTUS\ttranscript\t10\t200\t1\t+\t.\tID=g1.t1;Parent=g1\n",
+        "c1\tAUGUSTUS\tCDS\t10\t100\t1\t+\t0\tID=g1.t1.cds;Parent=g1.t1\n",
+        "c1\tAUGUSTUS\ttranscript\t10\t200\t1\t+\t.\tID=g1.t2;Parent=g1\n",
+        "c1\tAUGUSTUS\tCDS\t20\t200\t1\t+\t0\tID=g1.t2.cds;Parent=g1.t2\n",
+    ]
+    with patch("buscolite.augustus.execute_timeout", return_value=iter(gff_lines)):
+        preds = proteinprofile("fake.fa", "fake.prfl", start=100)
+
+    assert sorted(preds.keys()) == ["g1.t1", "g1.t2"]
+    assert preds["g1.t1"]["coords"] == [(110, 200)]
+    assert preds["g1.t2"]["coords"] == [(120, 300)]
+
+    # Single-isoform gene collapses back to gene ID
+    single_lines = [
+        "c1\tAUGUSTUS\tgene\t10\t100\t1\t+\t.\tID=g1;Name=gene1\n",
+        "c1\tAUGUSTUS\tCDS\t10\t100\t1\t+\t0\tID=g1.t1.cds;Parent=g1.t1\n",
+    ]
+    with patch("buscolite.augustus.execute_timeout", return_value=iter(single_lines)):
+        preds_single = proteinprofile("fake.fa", "fake.prfl", start=5)
+    assert list(preds_single.keys()) == ["g1"]
+    assert preds_single["g1"]["coords"] == [(15, 105)]
+
+
+def test_load_config_and_cutoffs_blank_lines_and_equals(tmp_path):
+    """load_config handles comments, blank lines, and '=' inside values; load_cutoffs skips blank lines."""
+    lineage = tmp_path / "lin"
+    lineage.mkdir()
+    (lineage / "dataset.cfg").write_text("# comment\n\nname=test\nnote=a=b\n")
+    (lineage / "scores_cutoff").write_text("\nB1\t100.0\n\nB2\t50.0\n")
+    (lineage / "lengths_cutoff").write_text("\nB1\t0\t2.0\t200\n\n")
+
+    cfg = load_config(str(lineage))
+    assert cfg == {"name": "test", "note": "a=b"}
+    cutoffs = load_cutoffs(str(lineage))
+    assert set(cutoffs.keys()) == {"B1", "B2"}
+    assert cutoffs["B1"]["length"] == 200
+
+
+def test_runbusco_invalid_mode(tmp_path):
+    """runbusco rejects invalid mode values."""
+    from buscolite.busco import runbusco
+
+    lineage = tmp_path / "lin"
+    (lineage / "hmms").mkdir(parents=True)
+    (lineage / "prfl").mkdir(parents=True)
+    (lineage / "dataset.cfg").write_text("name=t\n")
+    (lineage / "scores_cutoff").write_text("B1\t10\n")
+    (lineage / "ancestral").write_text(">B1\nM\n")
+    (lineage / "ancestral_variants").write_text(">B1 0\nM\n")
+    with pytest.raises(ValueError):
+        runbusco("fake.fa", str(lineage), mode="invalid")

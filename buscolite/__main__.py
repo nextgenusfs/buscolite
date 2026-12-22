@@ -32,20 +32,22 @@ def main():
         logger=logger,
         verbosity=3,
     )
+    total = float(stats["total"])
+    complete = stats["single-copy"] + stats["duplicated"]
     logger.info(
         "Assembly completeness:\n complete={:} [{:.2%}]\n single-copy={:} [{:.2%}]\n fragmented={:} [{:.2%}]\n duplicated={:} [{:.2%}]\n missing={:} [{:.2%}]\n total={:} [{:.2%}]".format(
-            stats["single-copy"] + stats["duplicated"],
-            ((stats["single-copy"] + stats["duplicated"]) / float(stats["total"])),
+            complete,
+            (complete / total) if total > 0 else 0.0,
             stats["single-copy"],
-            (stats["single-copy"] / float(stats["total"])),
+            (stats["single-copy"] / total) if total > 0 else 0.0,
             stats["fragmented"],
-            (stats["fragmented"] / float(stats["total"])),
+            (stats["fragmented"] / total) if total > 0 else 0.0,
             stats["duplicated"],
-            (stats["duplicated"] / float(stats["total"])),
+            (stats["duplicated"] / total) if total > 0 else 0.0,
             stats["missing"],
-            (stats["missing"] / float(stats["total"])),
+            (stats["missing"] / total) if total > 0 else 0.0,
             stats["total"],
-            (stats["total"] / float(stats["total"])),
+            1.0 if total > 0 else 0.0,
         )
     )
     # write gff if genome mode
@@ -124,7 +126,7 @@ def parse_args(args):
         required=True,
         metavar="",
         choices=["genome", "proteins"],
-        help="Specify which BUSCO analysis mode to run. [genome, proteins",
+        help="Specify which BUSCO analysis mode to run. [genome, proteins]",
     )
     required.add_argument(
         "-l",
@@ -182,7 +184,12 @@ def parse_args(args):
         parser.print_help(file=sys.stderr)
         sys.exit(1)
 
-    return parser.parse_args(args)
+    parsed = parser.parse_args(args)
+    if parsed.cpus < 1:
+        parser.error("--cpus must be >= 1")
+    if parsed.flanks < 0:
+        parser.error("--flanks must be >= 0")
+    return parsed
 
 
 if __name__ == "__main__":

@@ -93,3 +93,13 @@ def test_parse_args_no_args(_):
 
     with pytest.raises(SystemExit):
         parse_args(test_args)
+
+
+@patch("sys.stderr")
+def test_parse_args_rejects_invalid_cpus_and_flanks(_):
+    """Test parse_args rejects --cpus < 1 and --flanks < 0."""
+    base = ["-i", "in.fa", "-o", "out", "-m", "genome", "-l", "/lin"]
+    with pytest.raises(SystemExit):
+        parse_args(base + ["-c", "0"])
+    with pytest.raises(SystemExit):
+        parse_args(base + ["-f", "-1"])

@@ -142,7 +142,8 @@ Examples:
                 stats = ds["stats"]
                 complete = stats["single-copy"] + stats["duplicated"]
                 total = stats["total"]
-                print(f"  - {ds['name']}: C:{complete}/{total} ({complete / total * 100:.1f}%)")
+                pct = (complete / total * 100) if total > 0 else 0.0
+                print(f"  - {ds['name']}: C:{complete}/{total} ({pct:.1f}%)")
     except Exception as e:
         print(f"Error: Failed to generate plot: {e}", file=sys.stderr)
         import traceback

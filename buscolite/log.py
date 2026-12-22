@@ -10,7 +10,10 @@ def startLogging(logfile=False):
     )
     fileformat = logging.Formatter("%(asctime)s: %(message)s", datefmt="[%x %H:%M:%S]")
     logger = logging.getLogger(__name__)
+    for handler in list(logger.handlers):
+        handler.close()
     logger.handlers.clear()
+    logger.propagate = False
     logger.setLevel(logging.DEBUG)
     sth = logging.StreamHandler()
     sth.setLevel(logging.INFO)
