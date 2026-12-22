@@ -222,37 +222,29 @@ def miniprot_gff_parser(line, Genes):
         if Parent and Parent in Genes:
             i = Genes[Parent]["ids"].index(Parent)
             cds_list = Genes[Parent]["CDS"][i]
-            if cds_list:
+            if cds_list and strand in ("+", "-"):
                 if strand == "+":
-                    max_idx = max(range(len(cds_list)), key=lambda idx: cds_list[idx][1])
-                    lt = cds_list[max_idx]
-                    if lt[1] + 1 == start:
-                        nLT = (lt[0], end)
-                        cds_list[max_idx] = nLT
-                        if max_idx < len(Genes[Parent]["mRNA"][i]):
-                            Genes[Parent]["mRNA"][i][max_idx] = nLT
-                    else:
-                        cds_list.append((start, end))
-                        Genes[Parent]["mRNA"][i].append((start, end))
-                        try:
-                            Genes[Parent]["phase"][i].append(int(phase))
-                        except ValueError:
-                            Genes[Parent]["phase"][i].append(0)
-                elif strand == "-":
-                    min_idx = min(range(len(cds_list)), key=lambda idx: cds_list[idx][0])
-                    ft = cds_list[min_idx]
-                    if end + 1 == ft[0]:
-                        nFT = (start, ft[1])
-                        cds_list[min_idx] = nFT
-                        if min_idx < len(Genes[Parent]["mRNA"][i]):
-                            Genes[Parent]["mRNA"][i][min_idx] = nFT
-                    else:
-                        cds_list.append((start, end))
-                        Genes[Parent]["mRNA"][i].append((start, end))
-                        try:
-                            Genes[Parent]["phase"][i].append(int(phase))
-                        except ValueError:
-                            Genes[Parent]["phase"][i].append(0)
+                    target_idx = max(range(len(cds_list)), key=lambda idx: cds_list[idx][1])
+                else:
+                    target_idx = min(range(len(cds_list)), key=lambda idx: cds_list[idx][0])
+                c_start, c_end = cds_list[target_idx]
+                if c_start <= start and end <= c_end:
+                    # Modern miniprot (>= 0.12) already includes stop_codon inside the CDS exon
+                    pass
+                elif start <= c_end + 1 and end >= c_start - 1:
+                    # Legacy adjacent or partially overlapping stop_codon: extend/merge into exon
+                    merged = (min(c_start, start), max(c_end, end))
+                    cds_list[target_idx] = merged
+                    if target_idx < len(Genes[Parent]["mRNA"][i]):
+                        Genes[Parent]["mRNA"][i][target_idx] = merged
+                else:
+                    # Disjoint (intron-split) stop_codon: append as its own CDS segment
+                    cds_list.append((start, end))
+                    Genes[Parent]["mRNA"][i].append((start, end))
+                    try:
+                        Genes[Parent]["phase"][i].append(int(phase))
+                    except ValueError:
+                        Genes[Parent]["phase"][i].append(0)
                 loc = Genes[Parent]["location"]
                 Genes[Parent]["location"] = (min(loc[0], start), max(loc[1], end))
     return Genes

@@ -633,6 +633,48 @@ def test_miniprot_split_stop_codon_and_duplicate_mrna_note():
     assert genes["MP1"]["location"] == (1, 50)
 
 
+def test_miniprot_contained_stop_codon_plus_and_minus():
+    """Modern miniprot (>= 0.12) already includes stop_codon inside the 3'-most CDS exon."""
+    from buscolite.fastx import RevComp
+    from buscolite.gff import validate_and_translate_models
+
+    exon5_fwd = "ATGAA"  # 5 bp, phase 0
+    exon3_fwd = "AGGATGA"  # 7 bp (CDS + included stop TGA), phase 1
+    intron = "C" * 10
+
+    # Plus strand: exon5 at 1..5, exon3 at 16..22, stop_codon at 20..22 (contained)
+    seq_plus = exon5_fwd + intron + exon3_fwd
+    genes_plus = {}
+    for line in [
+        "c1\tminiprot\tmRNA\t1\t22\t100\t+\t.\tID=MP_P;Target=BP 1 3;Identity=1.0;Positive=1.0;Rank=1",
+        "c1\tminiprot\tCDS\t1\t5\t50\t+\t0\tParent=MP_P;Target=BP 1 2;Identity=1.0",
+        "c1\tminiprot\tCDS\t16\t22\t50\t+\t1\tParent=MP_P;Target=BP 2 3;Identity=1.0",
+        "c1\tminiprot\tstop_codon\t20\t22\t0\t+\t0\tParent=MP_P;Rank=1",
+    ]:
+        miniprot_gff_parser(line, genes_plus)
+
+    assert genes_plus["MP_P"]["CDS"][0] == [(1, 5), (16, 22)]
+    _, res_plus = validate_and_translate_models("MP_P", genes_plus["MP_P"], {"c1": seq_plus})
+    assert res_plus["protein"][0] == "MKG*"
+    assert res_plus["phase"][0] == [0, 1]
+
+    # Minus strand: exon3 at 1..7 (stop 1..3 contained), exon5 at 18..22
+    seq_minus = RevComp(exon3_fwd) + intron + RevComp(exon5_fwd)
+    genes_minus = {}
+    for line in [
+        "c1\tminiprot\tmRNA\t1\t22\t100\t-\t.\tID=MP_M;Target=BM 1 3;Identity=1.0;Positive=1.0;Rank=1",
+        "c1\tminiprot\tCDS\t18\t22\t50\t-\t0\tParent=MP_M;Target=BM 1 2;Identity=1.0",
+        "c1\tminiprot\tCDS\t1\t7\t50\t-\t1\tParent=MP_M;Target=BM 2 3;Identity=1.0",
+        "c1\tminiprot\tstop_codon\t1\t3\t0\t-\t0\tParent=MP_M;Rank=1",
+    ]:
+        miniprot_gff_parser(line, genes_minus)
+
+    assert genes_minus["MP_M"]["CDS"][0] == [(18, 22), (1, 7)]
+    _, res_minus = validate_and_translate_models("MP_M", genes_minus["MP_M"], {"c1": seq_minus})
+    assert res_minus["protein"][0] == "MKG*"
+    assert res_minus["phase"][0] == [0, 1]
+
+
 def test_validate_and_translate_models_minus_strand_codon_start():
     """Negative-strand codon_start > 1 trims exactly (codon_start - 1) bases from the 5' (right) end."""
     from buscolite.fastx import RevComp
