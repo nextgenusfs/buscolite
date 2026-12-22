@@ -348,3 +348,152 @@ def test_process_busco_jobs_early_exit_on_complete():
     assert skipped == 2
     assert len(results) == 1
     assert m.call_count == 1
+
+
+def test_odb12_2_margin_uses_median_fraction():
+    """ODB12.2 margin must be min(0.25 * median, 2 * sMAD), not min(25.0, 2 * sMAD)."""
+    from buscolite.busco import classify_match_status
+
+    cutoffs = {"busco1": {"median": 500.0, "sMAD": 50.0, "score": 50.0}}
+    # qlen=600 -> 0.8*qlen=480, 0.9*median=450, median - min(125, 100) = 400
+    # Lower bound must be 400.0 (not 450.0 from min(25, 100) cap)
+    assert classify_match_status("busco1", 400, 600, 400, cutoffs) == "complete"
+    assert classify_match_status("busco1", 399, 600, 399, cutoffs) == "fragmented"
+
+
+def test_genome_mode_duplicates_cross_contig_and_stats_invariant(tmp_path):
+    """Genome mode keeps cross-contig duplicates and counts duplicated BUSCOs once."""
+    from buscolite.busco import runbusco
+
+    lineage = tmp_path / "lineage"
+    (lineage / "hmms").mkdir(parents=True)
+    (lineage / "prfl").mkdir(parents=True)
+    (lineage / "dataset.cfg").write_text(
+        "name=test\ncreation_date=2026-01-01\nnumber_of_species=1\nnumber_of_BUSCOs=3\n"
+    )
+    (lineage / "scores_cutoff").write_text("B1\t50.0\nB2\t50.0\nB3\t50.0\n")
+    (lineage / "ancestral").write_text(">B1\nM\n")
+    (lineage / "ancestral_variants").write_text(">B1 0\nM\n")
+    genome = tmp_path / "genome.fa"
+    genome.write_text(">c1\n" + "ATG" * 100 + "\n>c2\n" + "ATG" * 100 + "\n")
+
+    fake_complete = {
+        "B1": [
+            {
+                "contig": "c1",
+                "strand": "+",
+                "location": (10, 100),
+                "coords": [(10, 100)],
+                "phase": [0],
+                "transcript": "ATG" * 30,
+                "translation": "M" * 30,
+                "status": "complete",
+                "hmmer": {"bitscore": 120.0, "evalue": 1e-30},
+                "miniprot_score": 200,
+            },
+            {
+                # Same coordinates on a DIFFERENT contig -> true duplicate!
+                "contig": "c2",
+                "strand": "+",
+                "location": (10, 100),
+                "coords": [(10, 100)],
+                "phase": [0],
+                "transcript": "ATG" * 30,
+                "translation": "M" * 30,
+                "status": "complete",
+                "hmmer": {"bitscore": 115.0, "evalue": 1e-28},
+                "miniprot_score": 190,
+            },
+            {
+                # Overlapping on c1 -> ignored (not a 3rd copy)
+                "contig": "c1",
+                "strand": "+",
+                "location": (20, 90),
+                "coords": [(20, 90)],
+                "phase": [0],
+                "transcript": "ATG" * 20,
+                "translation": "M" * 20,
+                "status": "complete",
+                "hmmer": {"bitscore": 100.0, "evalue": 1e-20},
+                "miniprot_score": 150,
+            },
+        ],
+        "B2": [
+            {
+                "contig": "c1",
+                "strand": "+",
+                "location": (200, 290),
+                "coords": [(200, 290)],
+                "phase": [0],
+                "transcript": "ATG" * 30,
+                "translation": "M" * 30,
+                "status": "complete",
+                "hmmer": {"bitscore": 90.0, "evalue": 1e-18},
+                "miniprot_score": 140,
+            }
+        ],
+    }
+
+    with (
+        patch("buscolite.busco.augustus_version", return_value="3.5.0"),
+        patch("buscolite.busco.miniprot_version", return_value="0.12"),
+        patch("buscolite.busco.miniprot_prefilter", return_value=(fake_complete, {}, 0)),
+    ):
+        b_final, missing, stats, _ = runbusco(
+            str(genome), str(lineage), mode="genome", check_augustus=False, verbosity=0
+        )
+
+    assert "B1" in b_final and "B1_1" in b_final
+    assert b_final["B1"]["status"] == "duplicated"
+    assert b_final["B1_1"]["status"] == "duplicated"
+    assert stats == {"total": 3, "single-copy": 1, "fragmented": 0, "duplicated": 1, "missing": 1}
+    assert stats["single-copy"] + stats["duplicated"] + stats["fragmented"] + stats["missing"] == 3
+    assert missing == ["B3"]
+
+
+def test_proteins_mode_end_to_end_real_pyhmmer(tmp_path):
+    """End-to-end proteins mode using real pyhmmer-built HMMs on real protein sequences."""
+    import pyhmmer
+
+    from buscolite.busco import runbusco
+    from buscolite.fastx import fasta2dict
+
+    local_prots = os.path.join(
+        os.path.dirname(os.path.dirname(__file__)), "buscolite", "local_tests", "proteins.fasta"
+    )
+    if not os.path.isfile(local_prots):
+        pytest.skip("local_tests/proteins.fasta not present")
+
+    prots = list(fasta2dict(local_prots).items())[:2]
+    alphabet = pyhmmer.easel.Alphabet.amino()
+    builder = pyhmmer.plan7.Builder(alphabet)
+    background = pyhmmer.plan7.Background(alphabet)
+
+    lineage = tmp_path / "prot_lineage"
+    (lineage / "hmms").mkdir(parents=True)
+    (lineage / "prfl").mkdir(parents=True)
+    (lineage / "ancestral").write_text(">B1\nM\n")
+    (lineage / "ancestral_variants").write_text(">B1 0\nM\n")
+    (lineage / "dataset.cfg").write_text(
+        "name=real_test\ncreation_date=2026-01-01\nnumber_of_species=1\nnumber_of_BUSCOs=3\n"
+    )
+
+    cutoffs_lines = []
+    for idx, (name, seq) in enumerate(prots):
+        busco_id = f"BUSCO_{idx}"
+        tseq = pyhmmer.easel.TextSequence(name=busco_id, sequence=seq).digitize(alphabet)
+        hmm, _, _ = builder.build(tseq, background)
+        with open(lineage / "hmms" / f"{busco_id}.hmm", "wb") as fh:
+            hmm.write(fh)
+        cutoffs_lines.append(f"{busco_id}\t10.0\n")
+    cutoffs_lines.append("BUSCO_99\t10.0\n")
+    (lineage / "scores_cutoff").write_text("".join(cutoffs_lines))
+
+    b_final, missing, stats, _ = runbusco(
+        local_prots, str(lineage), mode="proteins", cpus=1, verbosity=0
+    )
+    assert "BUSCO_0" in b_final and "BUSCO_1" in b_final
+    assert missing == ["BUSCO_99"]
+    assert stats["single-copy"] + stats["duplicated"] == 2
+    assert stats["missing"] == 1
+    assert stats["total"] == 3

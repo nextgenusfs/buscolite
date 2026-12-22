@@ -117,6 +117,19 @@ def test_getseqregions():
         getSeqRegions(seqs, "test", [(10, 5)])
 
 
+def test_fasta_tab_delimited_headers(temp_dir):
+    """FASTA header splitting handles tabs and spaces consistently with pyhmmer/miniprot."""
+    import os
+
+    fasta_path = os.path.join(temp_dir, "tabs.fa")
+    with open(fasta_path, "w") as fh:
+        fh.write(">gene1\tdescription here\nATGC\n>gene2 another desc\nGGTT\n")
+
+    assert list(fasta2dict(fasta_path).keys()) == ["gene1", "gene2"]
+    assert fasta2headers(fasta_path) == {"gene1", "gene2"}
+    assert fasta2lengths(fasta_path) == {"gene1": 4, "gene2": 4}
+
+
 def test_dict2stats():
     """Test the dict2stats function."""
     # Create a test dictionary

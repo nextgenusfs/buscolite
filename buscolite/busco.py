@@ -170,7 +170,7 @@ def classify_match_status(busco_name, hmm_len, qlen, tlen, cutoffs):
     if "median" in model_cutoffs and "sMAD" in model_cutoffs:
         median = model_cutoffs["median"]
         smad = model_cutoffs["sMAD"]
-        margin = min(25.0, 2.0 * smad)
+        margin = min(0.25 * median, 2.0 * smad)
         # Use target/sequence length (tlen) for ODB12.2 bounds check
         size = tlen if tlen is not None else hmm_len
         lower_bound = min(0.9 * median, median - margin, 0.8 * qlen)
@@ -301,9 +301,9 @@ def predict_and_validate(
                     hmm_len = hmm_result[0]["hmm_len"]
                     qlen = hmm_result[0]["qlen"]
                     if status == "complete":
-                        if not is_match_complete(
-                            busco_name, hmm_len, qlen, cutoffs, tlen=len(protein.rstrip("*"))
-                        ):
+                        if classify_match_status(
+                            busco_name, hmm_len, qlen, len(protein.rstrip("*")), cutoffs
+                        ) not in ("complete", "very_large"):
                             status = "fragmented"
                     final = {
                         "contig": v["contig"],
@@ -729,9 +729,9 @@ def runbusco(
                     if i == 0:
                         dp.append(x)
                     else:
-                        if x["contig"] in [a["contig"] for a in dp]:  # means contig already there
-                            if not any_overlap(x["location"], [a["location"] for a in dp]):
-                                dp.append(x)
+                        same_contig_locs = [a["location"] for a in dp if a["contig"] == x["contig"]]
+                        if not any_overlap(x["location"], same_contig_locs):
+                            dp.append(x)
                 # these are actually duplicated
                 if len(dp) > 1:
                     for y, z in enumerate(dp):
@@ -740,7 +740,7 @@ def runbusco(
                             name = "{}_{}".format(k, y)
                         else:
                             name = k
-                        stats["duplicated"] += 1
+                            stats["duplicated"] += 1
                         b_final[name] = z
                 elif len(dp) == 1:
                     if dp[0]["status"] == "fragmented":
@@ -772,27 +772,25 @@ def runbusco(
             logger.info("Loaded {} protein sequences from {}".format(len(sequences), input))
         # now we can loop over the hmms in the lineage and run hmmer on each
         results = []
-        hmmfilelookup = {}
         with concurrent.futures.ThreadPoolExecutor(max_workers=cpus + 2) as executor:
             for f in os.listdir(os.path.join(lineage, "hmms")):
                 if f.endswith(".hmm"):
-                    if "at" in f:
-                        hmmfilelookup[f.split("at")[0]] = f.split(".hmm")[0]
+                    stem = f[:-4]
                     hmmfile = os.path.join(lineage, "hmms", f)
-                    results.append(executor.submit(hmmer_search, hmmfile, sequences))
+                    results.append((stem, executor.submit(hmmer_search, hmmfile, sequences)))
         # process mt results
         # danger with odb12, the hmm name does not match the file name in scores_cutoffs.... #dumb
         b_results = {}
-        for r in results:
-            if isinstance(r.result(), list):
-                for x in r.result():
-                    if x["name"] not in CutOffs:
-                        if x["name"] in hmmfilelookup:
-                            modelName = hmmfilelookup[x["name"]]
-                        else:
-                            modelName = x["name"]
-                    else:
+        for stem, r in results:
+            hits = r.result()
+            if isinstance(hits, list):
+                for x in hits:
+                    if stem in CutOffs:
+                        modelName = stem
+                    elif x["name"] in CutOffs:
                         modelName = x["name"]
+                    else:
+                        continue
                     if x["bitscore"] > CutOffs[modelName]["score"]:
                         if modelName not in b_results:
                             b_results[modelName] = [x]

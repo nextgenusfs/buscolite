@@ -199,3 +199,27 @@ def test_classify_match_status():
         classify_match_status("BUSCO3", hmm_len=75, qlen=100, tlen=75, cutoffs=cutoffs_12)
         == "fragmented"
     )
+
+
+def test_remove_duplicate_gene_matches_same_busco_keeps_best():
+    """If the same gene_id appears twice under one BUSCO, keep the highest-scoring copy."""
+    busco_results = {
+        "BUSCO1": [
+            {"hit": "gene1", "bitscore": 120.0},
+            {"hit": "gene1", "bitscore": 90.0},
+        ]
+    }
+    filtered = remove_duplicate_gene_matches(busco_results, score_key="bitscore")
+    assert len(filtered["BUSCO1"]) == 1
+    assert filtered["BUSCO1"][0]["bitscore"] == 120.0
+
+
+def test_remove_duplicate_gene_matches_non_dict_nested_key():
+    """Nested score lookup handles non-dict intermediate values safely."""
+    busco_results = {
+        "BUSCO1": [{"contig": "c1", "location": (1, 100), "hmmer": None}],
+        "BUSCO2": [{"contig": "c1", "location": (1, 100), "hmmer": {"bitscore": 50.0}}],
+    }
+    filtered = remove_duplicate_gene_matches(busco_results, score_key="hmmer.bitscore")
+    assert "BUSCO1" not in filtered
+    assert len(filtered["BUSCO2"]) == 1

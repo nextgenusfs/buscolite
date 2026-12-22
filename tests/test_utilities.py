@@ -112,3 +112,39 @@ def test_execute_timeout_respects_timeout():
     """When the child exceeds the timeout, generator returns empty without raising."""
     lines = list(execute_timeout(["sh", "-c", "sleep 5; echo late"], timeout=1))
     assert lines == []
+
+
+def test_summary_writer_non_mutating_and_proteins_columns():
+    """summary_writer does not mutate input dict, writes 5 cols in proteins mode, and preserves underscores."""
+    import io
+
+    from buscolite.utilities import summary_writer
+
+    cfg = {
+        "name": "test_lineage",
+        "creation_date": "2026-01-01",
+        "number_of_species": "1",
+        "number_of_BUSCOs": "3",
+    }
+    results = {
+        "BUSCO_1": {"status": "single-copy", "hit": "prot1", "bitscore": 123.456, "length": 200},
+        "BUSCO_2": {"status": "duplicated", "hit": "prot2", "bitscore": 100.0, "length": 150},
+        "BUSCO_2_1": {"status": "duplicated", "hit": "prot3", "bitscore": 95.0, "length": 148},
+    }
+    missing = ["BUSCO_3"]
+    original_keys = set(results.keys())
+
+    buf = io.StringIO()
+    summary_writer(results, missing, ["buscolite"], cfg, buf, mode="proteins")
+
+    # Must not mutate caller dict
+    assert set(results.keys()) == original_keys
+
+    data_lines = [ln for ln in buf.getvalue().splitlines() if not ln.startswith("#")]
+    assert len(data_lines) == 4
+    # Every data row must have exactly 5 columns (4 tabs)
+    for ln in data_lines:
+        assert len(ln.split("\t")) == 5
+    ids = [ln.split("\t")[0] for ln in data_lines]
+    # BUSCO_1 keeps its underscore; duplicated BUSCO_2_1 strips _1 -> BUSCO_2
+    assert ids == ["BUSCO_1", "BUSCO_2", "BUSCO_2", "BUSCO_3"]

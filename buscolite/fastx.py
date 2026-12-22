@@ -254,11 +254,8 @@ def fasta2dict(fasta, full_header=False):
     """
     seqs = OrderedDict()
     for title, seq in pyfastx.Fasta(fasta, full_name=True, build_index=False):
-        if full_header:
-            title = title
-        else:
-            if " " in title:
-                title = title.split(" ", 1)[0]
+        if not full_header:
+            title = title.split(None, 1)[0]
         seqs[title] = seq
     return seqs
 
@@ -284,11 +281,8 @@ def fasta2headers(fasta, full_header=False):
     # generate a set of the contig/scaffold names
     headers = set()
     for title, seq in pyfastx.Fasta(fasta, full_name=True, build_index=False):
-        if full_header:
-            title = title
-        else:
-            if " " in title:
-                title = title.split(" ", 1)[0]
+        if not full_header:
+            title = title.split(None, 1)[0]
         headers.add(title)
     return headers
 
@@ -314,11 +308,8 @@ def fasta2lengths(fasta, full_header=False):
     """
     seqs = {}
     for title, seq in pyfastx.Fasta(fasta, full_name=True, build_index=False):
-        if full_header:
-            title = title
-        else:
-            if " " in title:
-                title = title.split(" ", 1)[0]
+        if not full_header:
+            title = title.split(None, 1)[0]
         seqs[title] = len(seq)
     return seqs
 
@@ -343,8 +334,7 @@ def explode_fasta(fasta, folder, suffix=".fa"):
         os.makedirs(folder)
     seqs = {}
     for title, seq in pyfastx.Fasta(fasta, full_name=True, build_index=False):
-        if " " in title:
-            title = title.split(" ", 1)[0]
+        title = title.split(None, 1)[0]
         seqs[title] = len(seq)
         with open(os.path.join(folder, "{}{}".format(title, suffix)), "w") as outfile:
             outfile.write(">{}\n{}\n".format(title, softwrap(seq)))

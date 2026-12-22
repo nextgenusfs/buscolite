@@ -169,23 +169,55 @@ def miniprot_prefilter(
         elif line.startswith(("##gff-version", "\n")):
             continue
         else:
+            if "\t" in line:
+                parts = line.split("\t", 1)
+                if parts[0] not in headers and parts[0].startswith("gb|"):
+                    line = parts[0].replace("gb|", "").rstrip("|") + "\t" + parts[1]
             miniprot_gff_parser(line, Genes)
 
     # we can then process the Genes dictionary for full length genes
+    from .busco import classify_match_status
+    from .utilities import overlap
+
     SeqRecords = fasta2dict(input)
     annotation = validate_models(Genes, SeqRecords, table=1)
     g = {}
     for k, v in annotation.items():
         if "mRNA" in v["type"]:
             if False in v["partialStart"] and False in v["partialStop"] and not v["pseudo"]:
+                if v["name"] not in cutoffs:
+                    continue
                 # check complete models with hmmmer to validate and reformat
                 hmmfile = os.path.join(buscodb, "hmms", "{}.hmm".format(v["name"]))
                 if not os.path.isfile(hmmfile):
                     continue
                 # now we can check via hmmer
-                hmm_result = hmmer_search_single(hmmfile, v["protein"][0].rstrip("*"))
+                prot_seq = v["protein"][0].rstrip("*")
+                hmm_result = hmmer_search_single(hmmfile, prot_seq)
                 if len(hmm_result) > 0:
                     if hmm_result[0]["bitscore"] > cutoffs[v["name"]]["score"]:
+                        status = classify_match_status(
+                            v["name"],
+                            hmm_result[0]["hmm_len"],
+                            hmm_result[0]["qlen"],
+                            len(prot_seq),
+                            cutoffs,
+                        )
+                        if status not in ("complete", "very_large"):
+                            continue
+                        paf_hits = results.get(v["name"], {}).get(v["contig"], [])
+                        loc_start, loc_end = v["location"]
+                        overlapping_scores = [
+                            h["score"]
+                            for h in paf_hits
+                            if overlap(loc_start, loc_end, h["coords"][0] + 1, h["coords"][1]) > 0
+                        ]
+                        if overlapping_scores:
+                            mp_score = max(overlapping_scores)
+                        elif paf_hits:
+                            mp_score = max(h["score"] for h in paf_hits)
+                        else:
+                            mp_score = 0
                         final = {
                             "contig": v["contig"],
                             "strand": v["strand"],
@@ -196,7 +228,7 @@ def miniprot_prefilter(
                             "translation": v["protein"][0],
                             "status": "complete",
                             "hmmer": hmm_result[0],
-                            "miniprot_score": results[v["name"]][v["contig"]][0]["score"],
+                            "miniprot_score": mp_score,
                         }
                         if v["name"] not in g:
                             g[v["name"]] = [final]
@@ -491,9 +523,13 @@ def hmmer_search_single(hmmfile, seq):
     results = []
     for top_hits in pyhmmer.hmmsearch([hmm], [prot.digitize(alphabet)]):
         for hit in top_hits:
+            if not hit.included or hit.best_domain is None:
+                continue
             cog = hit.best_domain.alignment.hmm_name
             domains = []
-            for h in hit.domains:
+            included_domains = list(hit.domains.included)
+            dom_iter = included_domains if included_domains else hit.domains
+            for h in dom_iter:
                 domains.append(
                     {
                         "hmm_from": h.alignment.hmm_from,
@@ -545,9 +581,13 @@ def hmmer_search(hmmfile, sequences):
     results = []
     for top_hits in pyhmmer.hmmsearch([hmm], sequences):
         for hit in top_hits:
+            if not hit.included or hit.best_domain is None:
+                continue
             cog = hit.best_domain.alignment.hmm_name
             domains = []
-            for h in hit.domains:
+            included_domains = list(hit.domains.included)
+            dom_iter = included_domains if included_domains else hit.domains
+            for h in dom_iter:
                 domains.append(
                     {
                         "hmm_from": h.alignment.hmm_from,

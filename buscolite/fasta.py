@@ -273,11 +273,8 @@ def fasta2dict(fasta, full_header=False):
     seqs = OrderedDict()
     with zopen(fasta) as infile:
         for title, seq in fastaparser(infile):
-            if full_header:
-                title = title
-            else:
-                if " " in title:
-                    title = title.split(" ", 1)[0]
+            if not full_header:
+                title = title.split(None, 1)[0]
             seqs[title] = seq
     return seqs
 
@@ -304,11 +301,8 @@ def fasta2headers(fasta, full_header=False):
     headers = set()
     with zopen(fasta) as infile:
         for title, seq in fastaparser(infile):
-            if full_header:
-                title = title
-            else:
-                if " " in title:
-                    title = title.split(" ", 1)[0]
+            if not full_header:
+                title = title.split(None, 1)[0]
             headers.add(title)
     return headers
 
@@ -335,11 +329,8 @@ def fasta2lengths(fasta, full_header=False):
     seqs = {}
     with zopen(fasta) as infile:
         for title, seq in fastaparser(infile):
-            if full_header:
-                title = title
-            else:
-                if " " in title:
-                    title = title.split(" ", 1)[0]
+            if not full_header:
+                title = title.split(None, 1)[0]
             seqs[title] = len(seq)
     return seqs
 
@@ -365,8 +356,7 @@ def explode_fasta(fasta, folder, suffix=".fa"):
     seqs = {}
     with zopen(fasta) as infile:
         for title, seq in fastaparser(infile):
-            if " " in title:
-                title = title.split(" ", 1)[0]
+            title = title.split(None, 1)[0]
             seqs[title] = len(seq)
             with open(os.path.join(folder, "{}{}".format(title, suffix)), "w") as outfile:
                 outfile.write(">{}\n{}\n".format(title, softwrap(seq)))

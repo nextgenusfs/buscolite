@@ -11,8 +11,9 @@ from .__init__ import __version__
 
 
 def summary_writer(result, missing, cmd, cfg, handle, mode="genome"):
+    combined = dict(result)
     for x in missing:
-        result[x] = {"status": "missing"}
+        combined[x] = {"status": "missing"}
     handle.write("# BUSCOlite v{}\n".format(__version__))
     handle.write(
         "# The lineage dataset is: {} (Creation date: {}, number of species: {}, number of BUSCOs: {})\n".format(
@@ -26,8 +27,13 @@ def summary_writer(result, missing, cmd, cfg, handle, mode="genome"):
     handle.write("#\n")
     if mode == "genome":
         handle.write("# Busco id\tStatus\tContig\tStart\tEnd\tHMM_score\tLength\tminiprot_score\n")
-        for k, v in natsorted(result.items()):
-            if "_" in k:
+        for k, v in natsorted(combined.items()):
+            if (
+                v["status"] == "duplicated"
+                and "_" in k
+                and k.rsplit("_", 1)[1].isdigit()
+                and k.rsplit("_", 1)[0] in combined
+            ):
                 busco = k.rsplit("_", 1)[0]
             else:
                 busco = k
@@ -60,17 +66,18 @@ def summary_writer(result, missing, cmd, cfg, handle, mode="genome"):
 
     elif mode == "proteins":
         handle.write("# Busco id\tStatus\tSequence\tScore\tLength\n")
-        for k, v in result.items():
-            if "_" in k:
+        for k, v in natsorted(combined.items()):
+            if (
+                v["status"] == "duplicated"
+                and "_" in k
+                and k.rsplit("_", 1)[1].isdigit()
+                and k.rsplit("_", 1)[0] in combined
+            ):
                 busco = k.rsplit("_", 1)[0]
             else:
                 busco = k
             if v["status"] == "missing":
-                handle.write(
-                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n".format(
-                        busco, v["status"], "", "", "", "", "", "", ""
-                    )
-                )
+                handle.write("{}\t{}\t\t\t\n".format(busco, v["status"]))
             else:
                 handle.write(
                     "{}\t{}\t{}\t{}\t{}\n".format(
@@ -171,7 +178,11 @@ def remove_duplicate_gene_matches(busco_results, score_key="bitscore"):
                 keys = score_key.split(".")
                 score = match
                 for key in keys:
-                    score = score.get(key, {})
+                    if isinstance(score, dict):
+                        score = score.get(key)
+                    else:
+                        score = None
+                        break
                 if not isinstance(score, (int, float)):
                     score = 0
             else:
@@ -181,41 +192,21 @@ def remove_duplicate_gene_matches(busco_results, score_key="bitscore"):
                 gene_to_buscos[gene_id] = []
             gene_to_buscos[gene_id].append((busco_id, match, score))
 
-    # Find genes that match multiple BUSCOs
-    genes_to_remove = {}
+    # Find genes that match multiple BUSCOs or appear multiple times in one BUSCO
+    match_ids_to_remove = set()
     for gene_id, busco_matches in gene_to_buscos.items():
         if len(busco_matches) > 1:
-            # Sort by score descending
+            # Sort by score descending and keep only the single highest-scoring match object
             busco_matches.sort(key=lambda x: x[2], reverse=True)
-            # Keep the best match, mark others for removal
-            for busco_id, match, score in busco_matches[1:]:
-                if busco_id not in genes_to_remove:
-                    genes_to_remove[busco_id] = []
-                genes_to_remove[busco_id].append(gene_id)
+            for _, match, _ in busco_matches[1:]:
+                match_ids_to_remove.add(id(match))
 
-    # Remove the duplicate matches
+    # Remove the duplicate matches by object identity
     filtered = {}
     for busco_id, matches in busco_results.items():
-        if busco_id in genes_to_remove:
-            genes_to_skip = set(genes_to_remove[busco_id])
-            kept_matches = []
-            for match in matches:
-                if "hit" in match:
-                    gene_id = match["hit"]
-                elif "contig" in match and "location" in match:
-                    gene_id = "{}_{}:{}".format(
-                        match["contig"], match["location"][0], match["location"][1]
-                    )
-                else:
-                    gene_id = None
-
-                if gene_id not in genes_to_skip:
-                    kept_matches.append(match)
-
-            if len(kept_matches) > 0:
-                filtered[busco_id] = kept_matches
-        else:
-            filtered[busco_id] = matches
+        kept_matches = [match for match in matches if id(match) not in match_ids_to_remove]
+        if len(kept_matches) > 0:
+            filtered[busco_id] = kept_matches
 
     return filtered
 
