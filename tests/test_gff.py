@@ -539,3 +539,253 @@ def test_longest_orf_short_orf():
     assert result["gene1"]["type"] == ["mRNA"]  # Should be changed to mRNA
     assert len(result["gene1"]["CDS"]) == 1  # Should have a CDS now
     assert len(result["gene1"]["CDS"][0]) > 0  # CDS should not be empty
+    assert result["gene1"]["phase"] == [["?"]]
+
+
+def test_miniprot_minus_strand_multi_exon_stop_codon_roundtrip():
+    """Multi-exon minus-strand miniprot stop_codon extends 3'-most exon and preserves GFF3 phases."""
+    import io
+
+    from buscolite.fastx import RevComp, translate
+    from buscolite.gff import validate_and_translate_models
+
+    # Construct a 2-exon minus-strand gene in 5'->3' protein space:
+    # Exon 5' (higher genomic coords): ATGAA (5 bp, phase=0 -> next exon phase = (0 - 5) % 3 = 1)
+    # Exon 3' (lower genomic coords):  AGGA (4 bp CDS) + TGA (3 bp stop_codon)
+    # Total spliced cDNA (5'->3'): ATGAAAGGATGA (12 bp = MKG*)
+    exon5_fwd = "ATGAA"  # 5 bp
+    exon3_cds_fwd = "AGGA"  # 4 bp (phase 1)
+    stop_fwd = "TGA"  # 3 bp
+    intron = "C" * 10
+    # Genomic order (ascending): stop_rev + exon3_cds_rev + intron + exon5_rev
+    # Note: (stop + exon3_cds) revcomp == exon3_cds_rev + stop_rev? No: RevComp(A + B) == RevComp(B) + RevComp(A)
+    genomic_stop = RevComp(stop_fwd)  # pos 1..3
+    genomic_exon3_cds = RevComp(exon3_cds_fwd)  # pos 4..7
+    genomic_exon5 = RevComp(exon5_fwd)  # pos 18..22
+    contig_seq = genomic_stop + genomic_exon3_cds + intron + genomic_exon5
+    assert len(contig_seq) == 22
+
+    genes = {}
+    lines = [
+        "c1\tminiprot\tmRNA\t1\t22\t100\t-\t.\tID=MP1;Target=B1 1 4;Identity=0.95;Positive=0.98;Rank=1",
+        "c1\tminiprot\tCDS\t18\t22\t100\t-\t0\tParent=MP1;Target=B1 1 2;Identity=0.95",
+        "c1\tminiprot\tCDS\t4\t7\t100\t-\t1\tParent=MP1;Target=B1 2 3;Identity=0.95",
+        "c1\tminiprot\tstop_codon\t1\t3\t.\t-\t0\tParent=MP1",
+    ]
+    for line in lines:
+        miniprot_gff_parser(line, genes)
+
+    # Must extend the 3'-most exon (4, 7) -> (1, 7), NOT (18, 22) -> (1, 22)
+    assert genes["MP1"]["CDS"][0] == [(18, 22), (1, 7)]
+
+    _, res = validate_and_translate_models("MP1", genes["MP1"], {"c1": contig_seq}, table=1)
+    assert res["protein"][0] == "MKG*"
+    assert res["phase"][0] == [0, 1]
+    assert res["partialStart"][0] is False
+    assert res["partialStop"][0] is False
+
+    # Confirm gffwriter preserves descending minus-strand phases 0, 1 and writes '.' on exon lines
+    buf = io.StringIO()
+    gffwriter(
+        {
+            "B1": {
+                "contig": "c1",
+                "strand": "-",
+                "location": res["location"],
+                "coords": res["CDS"][0],
+                "phase": res["phase"][0],
+                "status": "complete",
+                "hmmer": {"bitscore": 200.0, "evalue": 1.23e-50},
+                "miniprot_score": 500,
+            }
+        },
+        buf,
+    )
+    gff_lines = buf.getvalue().splitlines()
+    gene_line = [ln for ln in gff_lines if "\tgene\t" in ln][0]
+    assert "hmmer_evalue=1.23e-50" in gene_line
+    exon_lines = [ln for ln in gff_lines if "\texon\t" in ln]
+    cds_lines = [ln for ln in gff_lines if "\tCDS\t" in ln]
+    assert [ln.split("\t")[7] for ln in exon_lines] == [".", "."]
+    assert [ln.split("\t")[7] for ln in cds_lines] == ["0", "1"]
+    assert [(int(ln.split("\t")[3]), int(ln.split("\t")[4])) for ln in cds_lines] == [
+        (18, 22),
+        (1, 7),
+    ]
+    # Verify translate matches direct 5'->3' expected codon string
+    assert translate(exon5_fwd + exon3_cds_fwd + stop_fwd, "+", 0) == "MKG*"
+
+
+def test_miniprot_split_stop_codon_and_duplicate_mrna_note():
+    """Intron-split stop_codon appends a new CDS segment; duplicate mRNA updates 'note' without KeyError."""
+    genes = {}
+    lines = [
+        "c1\tminiprot\tmRNA\t10\t50\t100\t-\t.\tID=MP1;Target=B1 1 10;Identity=0.9;Positive=0.95;Rank=1",
+        "c1\tminiprot\tmRNA\t5\t50\t100\t-\t.\tID=MP1;Target=B1 1 10;Identity=0.9;Positive=0.95;Rank=2",
+        "c1\tminiprot\tCDS\t30\t50\t100\t-\t0\tParent=MP1;Target=B1 1 7;Identity=0.9",
+        "c1\tminiprot\tstop_codon\t1\t3\t.\t-\t0\tParent=MP1",
+    ]
+    for line in lines:
+        miniprot_gff_parser(line, genes)
+
+    assert len(genes["MP1"]["note"]) == 2
+    assert genes["MP1"]["CDS"][0] == [(30, 50), (1, 3)]
+    assert genes["MP1"]["location"] == (1, 50)
+
+
+def test_validate_and_translate_models_minus_strand_codon_start():
+    """Negative-strand codon_start > 1 trims exactly (codon_start - 1) bases from the 5' (right) end."""
+    from buscolite.fastx import RevComp
+    from buscolite.gff import validate_and_translate_models
+
+    # Forward coding sequence: ATGAAA -> RevComp = TTTCAT
+    # With phase=1 (codon_start=2), prepend 1 junk base on 5' end (right side in genomic coords): TTTCATG
+    for phase, prefix in [(1, "G"), (2, "GG")]:
+        seq = "TTTCAT" + prefix
+        gene = {
+            "contig": "c1",
+            "strand": "-",
+            "location": (1, len(seq)),
+            "ids": ["m1"],
+            "type": ["mRNA"],
+            "mRNA": [[(1, len(seq))]],
+            "CDS": [[(1, len(seq))]],
+            "phase": [[phase]],
+            "5UTR": [[]],
+            "3UTR": [[]],
+            "protein": [],
+            "transcript": [],
+            "cds_transcript": [],
+            "partialStart": [],
+            "partialStop": [],
+            "product": ["p"],
+            "codon_start": [],
+            "gene_synonym": [],
+        }
+        _, res = validate_and_translate_models("g1", gene, {"c1": seq})
+        assert res["codon_start"][0] == phase + 1
+        assert res["protein"][0] == "MK"
+        assert RevComp(res["cds_transcript"][0]) == "ATGAAA"
+
+
+def test_validate_models_honors_table_11():
+    """validate_models forwards table keyword argument (was broken by positional dict)."""
+    seqs = {"c1": "TTGAAATGA"}
+    genes = {
+        "g1": {
+            "contig": "c1",
+            "strand": "+",
+            "location": (1, 9),
+            "ids": ["m1"],
+            "type": ["mRNA"],
+            "mRNA": [[(1, 9)]],
+            "CDS": [[(1, 9)]],
+            "phase": [[0]],
+            "5UTR": [[]],
+            "3UTR": [[]],
+            "protein": [],
+            "transcript": [],
+            "cds_transcript": [],
+            "partialStart": [],
+            "partialStop": [],
+            "product": ["p"],
+            "codon_start": [],
+            "gene_synonym": [],
+        }
+    }
+    out = validate_models(genes, seqs, table=11)
+    assert out["g1"]["protein"][0] == "MK*"
+
+
+def test_validate_and_translate_models_unknown_phase_keeps_phase_list():
+    """Unknown '?' phase produces a per-exon phase list compatible with gffwriter."""
+    import io
+
+    from buscolite.gff import validate_and_translate_models
+
+    # ATGAA (5 bp, phase 0) + AAGGATGA (8?) -> ATG (3) + AA (2) = 5; A (1) + GGA (3) + TGA (3) = 7
+    seq = "ATGAA" + "CCCCC" + "AGGATGA"
+    gene = {
+        "contig": "c1",
+        "strand": "+",
+        "location": (1, len(seq)),
+        "ids": ["m1"],
+        "type": ["mRNA"],
+        "mRNA": [[(1, 5), (11, 17)]],
+        "CDS": [[(1, 5), (11, 17)]],
+        "phase": [["?", "?"]],
+        "5UTR": [[]],
+        "3UTR": [[]],
+        "protein": [],
+        "transcript": [],
+        "cds_transcript": [],
+        "partialStart": [],
+        "partialStop": [],
+        "product": ["p"],
+        "codon_start": [],
+        "gene_synonym": [],
+    }
+    _, res = validate_and_translate_models("g1", gene, {"c1": seq})
+    assert isinstance(res["phase"][0], list)
+    assert len(res["phase"][0]) == 2
+    assert res["phase"][0] == [0, 1]
+    assert res["protein"][0] == "MKG*"
+    buf = io.StringIO()
+    gffwriter(
+        {
+            "B1": {
+                "contig": "c1",
+                "strand": "+",
+                "location": res["location"],
+                "coords": res["CDS"][0],
+                "phase": res["phase"][0],
+                "status": "complete",
+                "hmmer": {"bitscore": 100.0, "evalue": 1e-10},
+                "miniprot_score": 100,
+            }
+        },
+        buf,
+    )
+    assert "\tCDS\t1\t5\t.\t+\t0\t" in buf.getvalue()
+    assert "\tCDS\t11\t17\t.\t+\t1\t" in buf.getvalue()
+
+
+def test_longest_orf_exact_exon_boundary_and_overlapping_frames():
+    """longest_orf does not emit inverted coords on exact exon boundary and finds overlapping ORFs."""
+    from buscolite.gff import longest_orf
+
+    # Exon 1 (1, 10): NNNATGAAAA (7 bp ORF: ATGAAAA)
+    # Exon 2 (21, 28): AAAAATGA (8 bp ORF: AAAAATGA -> total 15 bp)
+    # Exon 3 (41, 50): CCCCCCCCCC
+    seq = "NNNATGAAAA" + "N" * 10 + "AAAAATGA" + "N" * 12 + "CCCCCCCCCC"
+    annot = {
+        "g1": {
+            "contig": "c1",
+            "strand": "+",
+            "mRNA": [[(1, 10), (21, 28), (41, 50)]],
+            "type": ["ncRNA"],
+            "CDS": [[]],
+            "phase": [["?"]],
+        }
+    }
+    out = longest_orf(annot, {"c1": seq}, minlen=3)
+    assert out["g1"]["CDS"] == [[(4, 10), (21, 28)]]
+    assert out["g1"]["phase"] == [["?"]]
+
+    # Overlapping ORF: frame 0 has short 12 bp ORF, frame 1 has longer 21 bp ORF
+    # 0:ATG 3:CAT 6:GCG 9:TAA (12 bp)
+    # 1:TGC 4:ATG 7:CGT 10:AAA 13:AAA 16:AAA 19:AAA 22:TGA (21 bp)
+    overlap_seq = "ATGCATGCGTAAAAAAAAAAAATGA"
+    annot2 = {
+        "g2": {
+            "contig": "c1",
+            "strand": "+",
+            "mRNA": [[(1, len(overlap_seq))]],
+            "type": ["ncRNA"],
+            "CDS": [[]],
+            "phase": [["?"]],
+        }
+    }
+    out2 = longest_orf(annot2, {"c1": overlap_seq}, minlen=5)
+    assert out2["g2"]["type"] == ["mRNA"]
+    assert out2["g2"]["CDS"] == [[(5, 25)]]

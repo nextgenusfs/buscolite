@@ -113,9 +113,34 @@ def test_merge_overlapping_hits_custom_fluff():
     assert len(result) == 1
     assert result[0]["coords"] == (100, 350)
 
-    # With fluff=20, they should not merge
-    # But the implementation actually checks if (end - start) < fluff, not (start - end) < fluff
-    # So they will still merge with the current implementation
+    # With fluff=20, they should NOT merge (50 bp gap >= 20)
     result = merge_overlapping_hits(hits, fluff=20)
-    assert len(result) == 1
-    assert result[0]["coords"] == (100, 350)
+    assert len(result) == 2
+    assert result[0]["coords"] == (100, 200)
+    assert result[1]["coords"] == (250, 350)
+
+
+def test_merge_overlapping_hits_distant_and_strand():
+    """Distant hits on the same contig stay separate; merging opposite strands widens to 'both'."""
+    distant = [
+        {"coords": (100, 500), "score": 100, "strand": "+"},
+        {"coords": (5_000_000, 5_000_400), "score": 80, "strand": "+"},
+    ]
+    res_distant = merge_overlapping_hits(distant, fluff=10000)
+    assert len(res_distant) == 2
+    assert res_distant[0]["coords"] == (100, 500)
+    assert res_distant[1]["coords"] == (5_000_000, 5_000_400)
+
+    opp_strand = [
+        {"coords": (100, 500), "score": 50, "strand": "+"},
+        {"coords": (600, 900), "score": 120, "strand": "-"},
+    ]
+    res_opp = merge_overlapping_hits(opp_strand, fluff=1000)
+    assert len(res_opp) == 1
+    assert res_opp[0]["coords"] == (100, 900)
+    assert res_opp[0]["score"] == 120
+    assert res_opp[0]["strand"] == "both"
+    # Verify input dicts were not mutated
+    assert opp_strand[0]["coords"] == (100, 500)
+    assert opp_strand[0]["score"] == 50
+    assert opp_strand[0]["strand"] == "+"

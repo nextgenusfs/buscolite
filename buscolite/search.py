@@ -3,13 +3,12 @@ import os
 import shutil
 import subprocess
 import uuid
-from urllib.parse import unquote
 
 import pyhmmer
 from packaging.version import parse as parse_version
 
 from .fastx import fasta2dict, fasta2headers
-from .gff import validate_models
+from .gff import miniprot_gff_parser, validate_models
 from .utilities import execute, runprocess
 
 
@@ -170,133 +169,7 @@ def miniprot_prefilter(
         elif line.startswith(("##gff-version", "\n")):
             continue
         else:
-            line = line.rstrip()
-            # skip lines that aren't 9 columns
-            if not line.count("\t") == 8:
-                continue
-            (
-                contig,
-                source,
-                feature,
-                start,
-                end,
-                score,
-                strand,
-                phase,
-                attributes,
-            ) = line.split("\t")
-            if feature not in [
-                "mRNA",
-                "CDS",
-                "stop_codon",
-            ]:
-                continue
-            attributes = unquote(attributes)
-            source = unquote(source)
-            feature = unquote(feature)
-            start = int(start)
-            end = int(end)
-            ID = None
-            Parent = None
-            Name = None
-            # These variables are not used but kept for future compatibility
-            # Product = None
-            # GeneFeature = None
-            # gbkey = None
-            info = {}
-            for field in attributes.split(";"):
-                try:
-                    k, v = field.split("=", 1)
-                    info[k] = v.strip()
-                except (IndexError, ValueError):
-                    pass
-            # now can lookup in info dict for values
-            ID = info.get("ID", None)
-            Parent = info.get("Parent", None)
-            Target = info.get("Target", None)
-            Identity = info.get("Identity", None)
-            Positive = info.get("Positive", None)
-            Rank = info.get("Rank", None)
-            if Target:
-                Name = Target.split()[0]
-            # now we can do add to dictionary these parsed values
-            # genbank gff files are incorrect for tRNA so check if gbkey exists and make up gene on the fly
-            if feature in ["mRNA"]:
-                if ID not in Genes:
-                    Genes[ID] = {
-                        "name": Name,
-                        "type": ["mRNA"],
-                        "transcript": [],
-                        "cds_transcript": [],
-                        "protein": [],
-                        "5UTR": [[]],
-                        "3UTR": [[]],
-                        "gene_synonym": [],
-                        "codon_start": [],
-                        "ids": [ID],
-                        "CDS": [[]],
-                        "mRNA": [[]],
-                        "strand": strand,
-                        "EC_number": [[]],
-                        "location": (start, end),
-                        "contig": contig,
-                        "product": ["miniprot alignment"],
-                        "source": source,
-                        "phase": [[]],
-                        "db_xref": [[]],
-                        "go_terms": [[]],
-                        "note": [
-                            [
-                                f"IDENTITY:{Identity}",
-                                f"RANK:{Rank}",
-                                f"Positive:{Positive}",
-                            ]
-                        ],
-                        "partialStart": [],
-                        "partialStop": [],
-                        "pseudo": False,
-                        "score": [],
-                        "target": [],
-                    }
-                else:
-                    if start < Genes[ID]["location"][0]:
-                        Genes[ID]["location"] = (start, Genes[ID]["location"][1])
-                    if end > Genes[ID]["location"][1]:
-                        Genes[ID]["location"] = (Genes[ID]["location"][0], end)
-                    Genes[ID]["Note"].append(
-                        [
-                            f"IDENTITY:{Identity}",
-                            f"RANK:{Rank}",
-                            f"Positive:{Positive}",
-                        ]
-                    )
-            elif feature in ["CDS"]:
-                if Parent:
-                    # determine which transcript this is get index from id
-                    i = Genes[Parent]["ids"].index(Parent)
-                    Genes[Parent]["CDS"][i].append((start, end))
-                    Genes[Parent]["mRNA"][i].append((start, end))
-                    Genes[Parent]["score"].append(round(float(Identity) * 100, 2))
-                    Genes[Parent]["target"].append(Target)
-                    # add phase
-                    try:
-                        Genes[Parent]["phase"][i].append(int(phase))
-                    except ValueError:
-                        Genes[Parent]["phase"][i].append("?")
-            elif feature in ["stop_codon"]:
-                if Parent:
-                    i = Genes[Parent]["ids"].index(Parent)
-                    # here we need to extend the last CDS if + and first if - strand
-                    if strand == "+":
-                        lt = Genes[Parent]["CDS"][i][-1]
-                        nLT = (lt[0], end)
-                        Genes[Parent]["CDS"][i][-1] = nLT
-                        Genes[Parent]["mRNA"][i][-1] = nLT
-                    elif strand == "-":
-                        ft = Genes[Parent]["CDS"][i][0]
-                        nFT = (start, ft[1])
-                        Genes[Parent]["CDS"][i][0] = nFT
-                        Genes[Parent]["mRNA"][i][0] = nFT
+            miniprot_gff_parser(line, Genes)
 
     # we can then process the Genes dictionary for full length genes
     SeqRecords = fasta2dict(input)
@@ -460,7 +333,7 @@ def blast_prefilter(
     results = {}
     for line in execute(cmd):
         cols = line.rstrip().split("\t")
-        qcov = (int(cols[7]) - int(cols[6])) / float(int(cols[5]))
+        qcov = (int(cols[7]) - int(cols[6]) + 1) / float(int(cols[5]))
         score = float(cols[11])
         escore = float(cols[10])
         contig = cols[0]
@@ -546,20 +419,26 @@ def merge_overlapping_hits(queryList, fluff=10000):
     list
         List of merged hits
     """
+    if not queryList:
+        return []
     if len(queryList) < 2:
-        return queryList
-    # sort by coords and try to merge if within fluff
-    queryList.sort(key=lambda x: x["coords"][0])
-    result = [queryList[0]]
-    for x in queryList[1:]:
+        return [dict(queryList[0])]
+    # sort by coords and try to merge if within fluff without mutating inputs
+    sorted_hits = [dict(x) for x in sorted(queryList, key=lambda x: x["coords"][0])]
+    result = [sorted_hits[0]]
+    for x in sorted_hits[1:]:
         if (
             x["coords"][0] <= result[-1]["coords"][1]
-            or (result[-1]["coords"][1] - x["coords"][0]) < fluff
+            or (x["coords"][0] - result[-1]["coords"][1]) < fluff
         ):
             result[-1]["coords"] = (
                 result[-1]["coords"][0],
                 max(result[-1]["coords"][1], x["coords"][1]),
             )
+            if "score" in result[-1] or "score" in x:
+                result[-1]["score"] = max(result[-1].get("score", 0), x.get("score", 0))
+            if "strand" in result[-1] and "strand" in x and result[-1]["strand"] != x["strand"]:
+                result[-1]["strand"] = "both"
         else:
             result.append(x)
     return result

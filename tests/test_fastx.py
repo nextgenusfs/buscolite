@@ -108,6 +108,14 @@ def test_getseqregions():
     result = getSeqRegions(seqs, "test", [(11, 15), (1, 5)])
     assert result == "ATGCAGCATG"
 
+    # Invalid 1-based inclusive coordinates should raise ValueError
+    with pytest.raises(ValueError):
+        getSeqRegions(seqs, "test", [(0, 5)])
+    with pytest.raises(ValueError):
+        getSeqRegions(seqs, "test", [(-2, 5)])
+    with pytest.raises(ValueError):
+        getSeqRegions(seqs, "test", [(10, 5)])
+
 
 def test_dict2stats():
     """Test the dict2stats function."""

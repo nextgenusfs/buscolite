@@ -375,11 +375,14 @@ def getSeqRegions(seqs, header, coordinates):
     """
     # takes SeqRecord dictionary or Index, returns sequence string
     # coordinates is a list of tuples [(1,10), (20,30)]
-    result = ""
     sorted_coordinates = sorted(coordinates, key=lambda tup: tup[0])
+    seq = seqs[header]
+    parts = []
     for x in sorted_coordinates:
-        result += seqs[header][x[0] - 1 : x[1]]
-    return result
+        if x[0] < 1 or x[1] < x[0]:
+            raise ValueError(f"Invalid 1-based inclusive coordinates for {header}: {x}")
+        parts.append(seq[x[0] - 1 : x[1]])
+    return "".join(parts)
 
 
 def dict2stats(fadict):

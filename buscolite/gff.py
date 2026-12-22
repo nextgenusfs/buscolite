@@ -1,5 +1,4 @@
 import concurrent.futures
-import re
 import sys
 from collections import OrderedDict
 from urllib.parse import unquote
@@ -24,10 +23,10 @@ def gffwriter(result, handle):
     # write GFF3 output from runbusco dictionary result
     handle.write("##gff-version 3\n")
     for k, v in sortedGenes.items():
-        extraAnnots = "Note=status={},hmmer_score={},hmmer_evalue={},miniprot_score={},".format(
+        extraAnnots = "Note=status={},hmmer_score={},hmmer_evalue={:.2e},miniprot_score={},".format(
             v["status"],
             round(v["hmmer"]["bitscore"], 2),
-            round(v["hmmer"]["evalue"], 2),
+            v["hmmer"]["evalue"],
             v["miniprot_score"],
         )
 
@@ -59,22 +58,29 @@ def gffwriter(result, handle):
                 k,
             )
         )
-        if v["strand"] == "+":
-            sortedCDS = sorted(v["coords"], key=lambda tup: tup[0])
-            current_phase = v["phase"][0]
+        coords = v["coords"]
+        phases = v["phase"]
+        if isinstance(phases, list) and len(phases) == len(coords):
+            paired = list(zip(coords, phases))
+            paired.sort(key=lambda item: item[0][0], reverse=(v["strand"] != "+"))
+            sortedCDS = [c for c, _ in paired]
+            sortedPhases = [p for _, p in paired]
+            current_phase = int(sortedPhases[0]) if sortedPhases else 0
         else:
-            sortedCDS = sorted(v["coords"], key=lambda tup: tup[0], reverse=True)
-            current_phase = v["phase"][-1]
+            sortedCDS = sorted(coords, key=lambda tup: tup[0], reverse=(v["strand"] != "+"))
+            if isinstance(phases, list) and phases:
+                current_phase = int(phases[0] if v["strand"] == "+" else phases[-1])
+            else:
+                current_phase = int(phases) if isinstance(phases, int) else 0
         num_cds = len(sortedCDS)
         for y in range(0, num_cds):
             handle.write(
-                "{:}\t{:}\texon\t{:}\t{:}\t.\t{:}\t{:}\tID={:}.exon{:};Parent={:}-T1;\n".format(
+                "{:}\t{:}\texon\t{:}\t{:}\t.\t{:}\t.\tID={:}.exon{:};Parent={:}-T1;\n".format(
                     v["contig"],
                     "buscolite",
                     sortedCDS[y][0],
                     sortedCDS[y][1],
                     v["strand"],
-                    current_phase,
                     k,
                     y + 1,
                     k,
@@ -93,8 +99,6 @@ def gffwriter(result, handle):
                 )
             )
             current_phase = (current_phase - (int(sortedCDS[y][1]) - int(sortedCDS[y][0]) + 1)) % 3
-            if current_phase == 3:
-                current_phase = 0
 
 
 def miniprot_gff_parser(line, Genes):
@@ -193,7 +197,7 @@ def miniprot_gff_parser(line, Genes):
                 Genes[ID]["location"] = (start, Genes[ID]["location"][1])
             if end > Genes[ID]["location"][1]:
                 Genes[ID]["location"] = (Genes[ID]["location"][0], end)
-            Genes[ID]["Note"].append(
+            Genes[ID]["note"].append(
                 [
                     f"IDENTITY:{Identity}",
                     f"RANK:{Rank}",
@@ -201,12 +205,13 @@ def miniprot_gff_parser(line, Genes):
                 ]
             )
     elif feature in ["CDS"]:
-        if Parent:
+        if Parent and Parent in Genes:
             # determine which transcript this is get index from id
             i = Genes[Parent]["ids"].index(Parent)
             Genes[Parent]["CDS"][i].append((start, end))
             Genes[Parent]["mRNA"][i].append((start, end))
-            Genes[Parent]["score"].append(round(float(Identity) * 100, 2))
+            if Identity is not None:
+                Genes[Parent]["score"].append(round(float(Identity) * 100, 2))
             Genes[Parent]["target"].append(Target)
             # add phase
             try:
@@ -214,19 +219,42 @@ def miniprot_gff_parser(line, Genes):
             except ValueError:
                 Genes[Parent]["phase"][i].append("?")
     elif feature in ["stop_codon"]:
-        if Parent:
+        if Parent and Parent in Genes:
             i = Genes[Parent]["ids"].index(Parent)
-            # here we need to extend the last CDS if + and first if - strand
-            if strand == "+":
-                lt = Genes[Parent]["CDS"][i][-1]
-                nLT = (lt[0], end)
-                Genes[Parent]["CDS"][i][-1] = nLT
-                Genes[Parent]["mRNA"][i][-1] = nLT
-            elif strand == "-":
-                ft = Genes[Parent]["CDS"][i][0]
-                nFT = (start, ft[1])
-                Genes[Parent]["CDS"][i][0] = nFT
-                Genes[Parent]["mRNA"][i][0] = nFT
+            cds_list = Genes[Parent]["CDS"][i]
+            if cds_list:
+                if strand == "+":
+                    max_idx = max(range(len(cds_list)), key=lambda idx: cds_list[idx][1])
+                    lt = cds_list[max_idx]
+                    if lt[1] + 1 == start:
+                        nLT = (lt[0], end)
+                        cds_list[max_idx] = nLT
+                        if max_idx < len(Genes[Parent]["mRNA"][i]):
+                            Genes[Parent]["mRNA"][i][max_idx] = nLT
+                    else:
+                        cds_list.append((start, end))
+                        Genes[Parent]["mRNA"][i].append((start, end))
+                        try:
+                            Genes[Parent]["phase"][i].append(int(phase))
+                        except ValueError:
+                            Genes[Parent]["phase"][i].append(0)
+                elif strand == "-":
+                    min_idx = min(range(len(cds_list)), key=lambda idx: cds_list[idx][0])
+                    ft = cds_list[min_idx]
+                    if end + 1 == ft[0]:
+                        nFT = (start, ft[1])
+                        cds_list[min_idx] = nFT
+                        if min_idx < len(Genes[Parent]["mRNA"][i]):
+                            Genes[Parent]["mRNA"][i][min_idx] = nFT
+                    else:
+                        cds_list.append((start, end))
+                        Genes[Parent]["mRNA"][i].append((start, end))
+                        try:
+                            Genes[Parent]["phase"][i].append(int(phase))
+                        except ValueError:
+                            Genes[Parent]["phase"][i].append(0)
+                loc = Genes[Parent]["location"]
+                Genes[Parent]["location"] = (min(loc[0], start), max(loc[1], end))
     return Genes
 
 
@@ -242,7 +270,9 @@ def validate_models(annotation, fadict, logger=sys.stderr.write, table=1, gap_fi
                     k,
                     v,
                     fadict,
-                    {"gap_filter": gap_filter, "table": table, "logger": logger},
+                    gap_filter=gap_filter,
+                    table=table,
+                    logger=logger,
                 )
             )
             # check, update = validate_and_translate_models(v, SeqRecords, gap_filter=gap_filter, table=table, logger=logger)
@@ -291,6 +321,7 @@ def validate_and_translate_models(
         "location": v["location"],
         "mRNA": [],
         "CDS": [],
+        "phase": [],
         "protein": [],
         "transcript": [],
         "cds_transcript": [],
@@ -312,6 +343,9 @@ def validate_and_translate_models(
         if v["type"][i] in ["mRNA", "transcript"]:
             if not v["CDS"][i]:
                 results["CDS"].append([])
+                results["phase"].append(
+                    list(v["phase"][i]) if isinstance(v["phase"][i], list) else []
+                )
                 results["type"].append("ncRNA")
                 results["protein"].append(None)
                 results["cds_transcript"].append(None)
@@ -320,41 +354,51 @@ def validate_and_translate_models(
                 results["partialStop"].append(None)
             else:
                 results["type"].append("mRNA")
-                if v["strand"] == "+":
-                    sortedCDS = sorted(v["CDS"][i], key=lambda tup: tup[0])
+                reverse_sort = v["strand"] != "+"
+                raw_phases = v["phase"][i] if isinstance(v["phase"][i], list) else []
+                if len(raw_phases) == len(v["CDS"][i]):
+                    paired = sorted(
+                        zip(v["CDS"][i], raw_phases),
+                        key=lambda item: item[0][0],
+                        reverse=reverse_sort,
+                    )
+                    sortedCDS = [c for c, _ in paired]
+                    sortedPhase = [p for _, p in paired]
                 else:
-                    sortedCDS = sorted(v["CDS"][i], key=lambda tup: tup[0], reverse=True)
-                # get the codon_start by getting first CDS phase + 1
-                indexStart = [x for x, y in enumerate(v["CDS"][i]) if y[0] == sortedCDS[0][0]]
+                    sortedCDS = sorted(v["CDS"][i], key=lambda tup: tup[0], reverse=reverse_sort)
+                    sortedPhase = list(raw_phases)
                 cdsSeq = getSeqRegions(SeqRecords, v["contig"], sortedCDS)
                 protSeq, codon_start = (None,) * 2
                 if (
-                    "?" in v["phase"][i]
+                    "?" in sortedPhase or not sortedPhase
                 ):  # dont know the phase -- malformed GFF3, try to find best CDS
                     translateResults = []
                     for y in [1, 2, 3]:
                         protSeq = translate(cdsSeq, v["strand"], y - 1, table=table)
                         numStops = protSeq.count("*")
-                        if protSeq[-1] == "*":
+                        if protSeq and protSeq[-1] == "*":
                             numStops -= 1
                         translateResults.append((y, numStops, protSeq))
                     sortedResults = sorted(translateResults, key=lambda tup: tup[1])
                     codon_start = sortedResults[0][0]
                     protSeq = sortedResults[0][2]
-                    v["phase"][i] = codon_start - 1
+                    p = codon_start - 1
+                    computed_phases = []
+                    for s, e in sortedCDS:
+                        computed_phases.append(p)
+                        p = (p - (e - s + 1)) % 3
+                    results["phase"].append(computed_phases)
                 else:
-                    try:
-                        codon_start = int(v["phase"][i][indexStart[0]]) + 1
-                    except IndexError:
-                        pass
+                    codon_start = int(sortedPhase[0]) + 1
                     # translate and get protein sequence
                     protSeq = translate(cdsSeq, v["strand"], codon_start - 1, table=table)
+                    results["phase"].append([int(x) for x in sortedPhase])
                 results["codon_start"].append(codon_start)
                 if codon_start > 1:
                     if v["strand"] == "+":
                         cdsSeq = cdsSeq[codon_start - 1 :]
                     elif v["strand"] == "-":
-                        endTrunc = len(cdsSeq) - codon_start - 1
+                        endTrunc = len(cdsSeq) - (codon_start - 1)
                         cdsSeq = cdsSeq[0:endTrunc]
                     else:
                         logger(
@@ -378,6 +422,7 @@ def validate_and_translate_models(
                         results["pseudo"] = True
         else:
             results["CDS"].append([])
+            results["phase"].append(list(v["phase"][i]) if isinstance(v["phase"][i], list) else [])
             results["type"].append(v["type"][i])
             results["codon_start"].append(None)
             results["partialStart"].append(None)
@@ -421,9 +466,21 @@ def longest_orf(annot, fadict, minlen=50, table=1):
             searchSeq = RevComp(mrnaSeq).upper()
         else:
             searchSeq = mrnaSeq.upper()
-        # get all possible ORFs from the mRNA sequence
-        valid_starts = "|".join(codon_table[table]["start"])
-        allORFS = re.findall(rf"((?:{valid_starts})(?:\S{{3}})*?T(?:AG|AA|GA))", searchSeq)
+        # get all possible ORFs from the mRNA sequence (frame-aware, allows overlapping ORFs)
+        valid_starts = set(codon_table[table]["start"])
+        stop_codons = {"TAG", "TAA", "TGA"}
+        allORFS = []
+        seq_len = len(searchSeq)
+        for frame in range(3):
+            start_idx = None
+            for idx in range(frame, seq_len - 2, 3):
+                codon = searchSeq[idx : idx + 3]
+                if start_idx is None:
+                    if codon in valid_starts:
+                        start_idx = idx
+                elif codon in stop_codons:
+                    allORFS.append(searchSeq[start_idx : idx + 3])
+                    start_idx = None
         longestORF = None
         # if you found ORFs, then we'll get the longest one and see if meets criterea
         if len(allORFS) > 0:
@@ -458,11 +515,12 @@ def longest_orf(annot, fadict, minlen=50, table=1):
                             CDS.append((start_pos, f))
                             cov += f - start_pos + 1
                     elif len(CDS) > 0:
-                        if cov <= lenOrf:
+                        if cov < lenOrf:
                             remainder = lenOrf - cov
-                            if (f - s) < remainder:
+                            exon_len = f - s + 1
+                            if exon_len < remainder:
                                 CDS.append((s, f))
-                                cov += f - s + 1
+                                cov += exon_len
                             else:
                                 CDS.append((s, s + remainder - 1))
                                 break
@@ -476,7 +534,7 @@ def longest_orf(annot, fadict, minlen=50, table=1):
                         v["CDS"] = [sorted(CDS, key=lambda tup: tup[0])]
                     else:
                         v["CDS"] = [sorted(CDS, key=lambda tup: tup[0], reverse=True)]
-                    v["phase"] = ["?"]
+                    v["phase"] = [["?"]]
                     Clean[k] = v
                 except AssertionError:
                     Clean[k] = v
