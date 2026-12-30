@@ -2,91 +2,154 @@ name: Tests
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [main, master]
   pull_request:
-    branches: [ main, master ]
+    branches: [main, master]
+  workflow_dispatch:
 
-# Limit concurrent runs of this workflow
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  version-consistency:
+    name: Version consistency check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check version metadata consistency
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import re
+          import sys
+          import tomllib
+
+          pyproject = tomllib.loads(pathlib.Path("pyproject.toml").read_text())
+          pkg_name = pyproject["project"]["name"]
+          pkg_norm = re.sub(r"[-_.]+", "-", pkg_name).lower()
+          version = pyproject["project"]["version"]
+          print(f"pyproject.toml: {version}")
+
+          failed = False
+
+          cff_path = pathlib.Path("CITATION.cff")
+          if cff_path.exists():
+              match = re.search(
+                  r"^version:\s*['\"]?([^'\"\n]+?)['\"]?\s*$",
+                  cff_path.read_text(),
+                  re.MULTILINE,
+              )
+              cff_ver = match.group(1) if match else ""
+              print(f"CITATION.cff:   {cff_ver or '<missing>'}")
+              if cff_ver != version:
+                  print(
+                      f"::error file=CITATION.cff::CITATION.cff version ({cff_ver}) "
+                      f"does not match pyproject.toml ({version})."
+                  )
+                  failed = True
+
+          cargo_path = pathlib.Path("Cargo.toml")
+          if cargo_path.exists():
+              cargo_ver = tomllib.loads(cargo_path.read_text())["package"]["version"]
+              print(f"Cargo.toml:     {cargo_ver}")
+              if cargo_ver != version:
+                  print(
+                      f"::error file=Cargo.toml::Cargo.toml version ({cargo_ver}) "
+                      f"does not match pyproject.toml ({version})."
+                  )
+                  failed = True
+
+          lock_path = pathlib.Path("pixi.lock")
+          if lock_path.exists():
+              lock_ver = ""
+              found = False
+              for line in lock_path.read_text().splitlines():
+                  name_match = re.match(r"^  name:\s*(\S+)\s*$", line)
+                  if name_match:
+                      candidate = re.sub(r"[-_.]+", "-", name_match.group(1)).lower()
+                      found = candidate == pkg_norm
+                      continue
+                  if found:
+                      ver_match = re.match(r"^  version:\s*(\S+)\s*$", line)
+                      if ver_match:
+                          lock_ver = ver_match.group(1)
+                          break
+              print(f"pixi.lock:      {lock_ver or '<missing>'}")
+              if lock_ver != version:
+                  print(
+                      f"::error file=pixi.lock::pixi.lock pins {pkg_name} ({lock_ver}) "
+                      f"but pyproject.toml is {version}. Run 'pixi install' locally and "
+                      "commit the refreshed pixi.lock."
+                  )
+                  failed = True
+
+          if failed:
+              sys.exit(1)
+          PY
+
   test:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        python-version: ['3.10', '3.11', '3.12', '3.13', '3.14']
 
     steps:
-    - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-    - name: Set up Python ${{ matrix.python-version }}
-      uses: actions/setup-python@v5
-      with:
-        python-version: ${{ matrix.python-version }}
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: 'pip'
 
-    - name: Cache pip dependencies
-      uses: actions/cache@v3
-      with:
-        path: ~/.cache/pip
-        key: ${{ runner.os }}-pip-${{ hashFiles('**/pyproject.toml') }}
-        restore-keys: |
-          ${{ runner.os }}-pip-
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
 
-    - name: Install dependencies
-      run: |
-        python -m pip install --upgrade pip
-        python -m pip install -e ".[dev]"
+      - name: Install external dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential zlib1g-dev
+          git clone https://github.com/lh3/miniprot.git
+          cd miniprot && make && sudo cp miniprot /usr/local/bin/
 
-    - name: Install external dependencies
-      run: |
-        # Install miniprot
-        sudo apt-get update
-        sudo apt-get install -y build-essential zlib1g-dev
-        git clone https://github.com/lh3/miniprot.git
-        cd miniprot && make && sudo cp miniprot /usr/local/bin/
+      - name: Run unit tests
+        run: |
+          pytest tests/test_*.py -v --cov=buscolite --cov-report=xml
 
-        # Install pyhmmer
-        python -m pip install pyhmmer
+      - name: Run integration tests
+        run: |
+          pytest tests/integration/test_buscolite_cli.py tests/integration/test_buscolite_api.py -v
 
-    - name: Run unit tests
-      run: |
-        pytest tests/test_*.py -v --cov=buscolite --cov-report=xml
-
-    - name: Run integration tests
-      run: |
-        pytest tests/integration/test_buscolite_cli.py tests/integration/test_buscolite_api.py -v
-
-    - name: Upload coverage to Codecov
-      uses: codecov/codecov-action@v5
-      with:
-        token: ${{ secrets.CODECOV_TOKEN }}
-        fail_ci_if_error: false
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          slug: nextgenusfs/buscolite
+          fail_ci_if_error: false
 
   lint:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-    - name: Set up Python
-      uses: actions/setup-python@v5
-      with:
-        python-version: "3.10"
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+          cache: 'pip'
 
-    - name: Cache pip dependencies
-      uses: actions/cache@v3
-      with:
-        path: ~/.cache/pip
-        key: ${{ runner.os }}-pip-${{ hashFiles('**/pyproject.toml') }}
-        restore-keys: |
-          ${{ runner.os }}-pip-
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
 
-    - name: Install dependencies
-      run: |
-        python -m pip install --upgrade pip
-        python -m pip install -e ".[dev]"
-
-    - name: Run pre-commit
-      uses: pre-commit/action@v3.0.0
+      - name: Run pre-commit
+        uses: pre-commit/action@v3.0.1

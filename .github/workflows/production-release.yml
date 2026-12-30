@@ -1,0 +1,314 @@
+name: Production Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to release (e.g., v26.12.21 or 26.12.21)'
+        required: true
+        type: string
+      create_tag:
+        description: 'Create tag at current branch HEAD if it does not exist'
+        required: false
+        default: false
+        type: boolean
+      prerelease:
+        description: 'Mark GitHub Release as pre-release'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  PACKAGE_NAME: buscolite
+  RELEASE_TITLE_PREFIX: buscolite
+
+jobs:
+  validate-tag:
+    name: Validate and prepare tag
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.validate.outputs.tag }}
+      release_version: ${{ steps.validate.outputs.release_version }}
+      tag_exists: ${{ steps.validate.outputs.tag_exists }}
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Validate tag format and version consistency
+        id: validate
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_CREATE_TAG: ${{ inputs.create_tag }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import subprocess
+          import sys
+          import tomllib
+
+          tag = os.environ["INPUT_TAG"].strip()
+          create_tag = os.environ.get("INPUT_CREATE_TAG", "false").lower() == "true"
+
+          tag_pattern = re.compile(
+              r"^v?[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?"
+              r"((a|b|rc)[0-9]+|\.post[0-9]+|\.dev[0-9]+)?$"
+          )
+          if not tag_pattern.match(tag):
+              print(
+                  f"::error::Invalid tag format '{tag}'. "
+                  "Expected SemVer/CalVer (e.g., v26.12.21 or 26.12.21)."
+              )
+              sys.exit(1)
+
+          release_version = tag.removeprefix("v")
+
+          rev_check = subprocess.run(
+              ["git", "rev-parse", "--verify", f"refs/tags/{tag}"],
+              capture_output=True,
+              text=True,
+          )
+          tag_exists = rev_check.returncode == 0
+          print(f"Tag: {tag} (exists={tag_exists}, create_tag={create_tag})")
+
+          if not tag_exists and not create_tag:
+              print(
+                  f"::error::Tag '{tag}' does not exist. Push the tag first or re-run with create_tag=true."
+              )
+              sys.exit(1)
+
+          target_ref = f"refs/tags/{tag}" if tag_exists else "HEAD"
+          files = set(
+              subprocess.check_output(
+                  ["git", "ls-tree", "--name-only", target_ref],
+                  text=True,
+              ).splitlines()
+          )
+
+          def read_ref_file(path: str) -> str:
+              return subprocess.check_output(["git", "show", f"{target_ref}:{path}"], text=True)
+
+          pyproject = tomllib.loads(read_ref_file("pyproject.toml"))
+          pkg_name = pyproject["project"]["name"]
+          pkg_norm = re.sub(r"[-_.]+", "-", pkg_name).lower()
+          pkg_version = pyproject["project"]["version"]
+          print(f"pyproject.toml ({target_ref}): {pkg_version}")
+
+          failed = False
+          if release_version != pkg_version:
+              print(
+                  f"::error file=pyproject.toml::Tag version ({release_version}) "
+                  f"does not match pyproject.toml version ({pkg_version}) at {target_ref}."
+              )
+              failed = True
+
+          if "CITATION.cff" in files:
+              match = re.search(
+                  r"^version:\s*['\"]?([^'\"\n]+?)['\"]?\s*$",
+                  read_ref_file("CITATION.cff"),
+                  re.MULTILINE,
+              )
+              cff_ver = match.group(1) if match else ""
+              print(f"CITATION.cff ({target_ref}):   {cff_ver or '<missing>'}")
+              if cff_ver != pkg_version:
+                  print(
+                      f"::error file=CITATION.cff::CITATION.cff version ({cff_ver}) "
+                      f"does not match pyproject.toml ({pkg_version}) at {target_ref}."
+                  )
+                  failed = True
+
+          if "Cargo.toml" in files:
+              cargo_ver = tomllib.loads(read_ref_file("Cargo.toml"))["package"]["version"]
+              print(f"Cargo.toml ({target_ref}):     {cargo_ver}")
+              if cargo_ver != pkg_version:
+                  print(
+                      f"::error file=Cargo.toml::Cargo.toml version ({cargo_ver}) "
+                      f"does not match pyproject.toml ({pkg_version}) at {target_ref}."
+                  )
+                  failed = True
+
+          if "pixi.lock" in files:
+              lock_ver = ""
+              found = False
+              for line in read_ref_file("pixi.lock").splitlines():
+                  name_match = re.match(r"^  name:\s*(\S+)\s*$", line)
+                  if name_match:
+                      candidate = re.sub(r"[-_.]+", "-", name_match.group(1)).lower()
+                      found = candidate == pkg_norm
+                      continue
+                  if found:
+                      ver_match = re.match(r"^  version:\s*(\S+)\s*$", line)
+                      if ver_match:
+                          lock_ver = ver_match.group(1)
+                          break
+              print(f"pixi.lock ({target_ref}):      {lock_ver or '<missing>'}")
+              if lock_ver != pkg_version:
+                  print(
+                      f"::error file=pixi.lock::pixi.lock pins {pkg_name} ({lock_ver}) "
+                      f"but pyproject.toml is {pkg_version} at {target_ref}."
+                  )
+                  failed = True
+
+          if failed:
+              sys.exit(1)
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"tag={tag}\n")
+              fh.write(f"release_version={release_version}\n")
+              fh.write(f"tag_exists={'true' if tag_exists else 'false'}\n")
+          PY
+
+  create-tag:
+    name: Create tag if needed
+    needs: validate-tag
+    runs-on: ubuntu-latest
+    if: needs.validate-tag.outputs.tag_exists == 'false' && inputs.create_tag == true
+
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Create and push tag
+        env:
+          TAG: ${{ needs.validate-tag.outputs.tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag "$TAG"
+          git push origin "$TAG"
+
+  build:
+    name: Build distribution
+    needs: [validate-tag, create-tag]
+    if: always() && needs.validate-tag.result == 'success' && (needs.create-tag.result == 'success' || needs.create-tag.result == 'skipped')
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.validate-tag.outputs.tag }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Install build dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install build twine
+
+      - name: Build and validate distribution
+        run: |
+          python -m build
+          twine check dist/*
+
+      - name: Store distribution packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: python-package-distributions
+          path: dist/
+
+  publish-to-pypi:
+    name: Publish to PyPI
+    needs: [validate-tag, build]
+    runs-on: ubuntu-latest
+
+    environment:
+      name: pypi
+      url: https://pypi.org/p/buscolite
+
+    permissions:
+      id-token: write
+
+    steps:
+      - name: Download distribution packages
+        uses: actions/download-artifact@v8
+        with:
+          name: python-package-distributions
+          path: dist/
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true
+          verbose: true
+          print-hash: true
+
+  create-github-release:
+    name: Create GitHub Release
+    needs: [validate-tag, build, publish-to-pypi]
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.validate-tag.outputs.tag }}
+          fetch-depth: 0
+
+      - name: Download distribution packages
+        uses: actions/download-artifact@v8
+        with:
+          name: python-package-distributions
+          path: dist/
+
+      - name: Generate release notes
+        env:
+          TAG: ${{ needs.validate-tag.outputs.tag }}
+        run: |
+          PREV_TAG=$(git tag --merged "$TAG" --sort=-creatordate | grep -vx "$TAG" | head -n 1 || true)
+
+          echo "## Changes" > release_notes.md
+          echo "" >> release_notes.md
+
+          if [ -n "$PREV_TAG" ]; then
+            COMMITS=$(git log --pretty=format:"- %s (%h)" "${PREV_TAG}..${TAG}" \
+              -i --grep="bump version" --grep="version bump" --grep="update version" \
+              --invert-grep)
+          else
+            COMMITS=$(git log --pretty=format:"- %s (%h)" "$TAG" \
+              -i --grep="bump version" --grep="version bump" --grep="update version" \
+              --invert-grep)
+          fi
+
+          if [ -n "$COMMITS" ]; then
+            printf '%s\n' "$COMMITS" >> release_notes.md
+          else
+            echo "- No significant changes since previous release" >> release_notes.md
+          fi
+
+          echo "" >> release_notes.md
+          if [ -n "$PREV_TAG" ]; then
+            echo "**Full Changelog**: https://github.com/${GITHUB_REPOSITORY}/compare/${PREV_TAG}...${TAG}" >> release_notes.md
+          else
+            echo "**Full Changelog**: Initial release" >> release_notes.md
+          fi
+
+          cat release_notes.md
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.validate-tag.outputs.tag }}
+          name: ${{ env.RELEASE_TITLE_PREFIX }} ${{ needs.validate-tag.outputs.tag }}
+          body_path: release_notes.md
+          files: dist/*
+          prerelease: ${{ inputs.prerelease }}
+          generate_release_notes: false
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
